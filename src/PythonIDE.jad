@@ -1,0 +1,10 @@
+MIDlet-1: Python IDE, /icon.png, PythonIDE
+MIDlet-Jar-Size: 35000
+MIDlet-Jar-URL: PythonIDE.jar
+MIDlet-Name: Python IDE
+MIDlet-Vendor: J2ME Dev
+MIDlet-Version: 2.0
+MicroEdition-Configuration: CLDC-1.1
+MicroEdition-Profile: MIDP-2.0
+MIDlet-Permissions: javax.microedition.io.Connector.file.read,javax.microedition.io.Connector.file.write
+MIDlet-Permissions-Opt: javax.microedition.io.Connector.file.read,javax.microedition.io.Connector.file.write
