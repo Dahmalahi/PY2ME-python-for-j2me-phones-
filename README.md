@@ -2,7 +2,7 @@
 
 ## 📱 Overview
 
-**Python IDE (Py2ME) ** is a complete Python development environment for Java ME (J2ME) MIDP 2.0 devices. It supports both **Python 2** and **Python 3** syntax, includes a built-in interpreter simulator, file management via JSR-75, and a full-screen code editor.
+**Python IDE (Py2ME)** is a complete Python development environment for Java ME (J2ME) MIDP 2.0 devices. It supports both **Python 2** and **Python 3** syntax, includes a built-in interpreter simulator, file management via JSR-75, and a full-screen code editor.
 
 ---
 
