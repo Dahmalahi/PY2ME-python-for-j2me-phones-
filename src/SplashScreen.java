@@ -1,98 +1,42 @@
 import javax.microedition.lcdui.*;
-import javax.microedition.lcdui.game.*;
+import javax.microedition.midlet.*;
 
 /**
- * SplashScreen – Dash Animation V2
+ * SplashScreen v2.2 – animated startup screen
  *
- * Animation sequence (runs on a background thread):
- *   Phase 0  – Black screen, horizontal "dash" lines sweep in from left/right
- *   Phase 1  – Dashes converge to center, form the "[ ]" brackets
- *   Phase 2  – Title text "Python IDE" types in character-by-character
- *   Phase 3  – Subtitle "v2.0  J2ME Edition" fades in via stipple flicker
- *   Phase 4  – Dev name flashes in with a scan-line wipe
- *   Phase 5  – Hold, then notify MIDlet to continue
+ * Vendor  : DASH ANIMATION V2
+ * YouTube : https://youtube.com/@dash______animationv2
+ * GitHub  : https://github.com/Dahmalahi/PY2ME-python-for-j2me-phones-
+ *
+ * Draws a full-screen Canvas with animated title, version, and
+ * vendor text. Calls PythonIDE.onSplashDone() when complete.
+ *
+ * MIDP 2.0 / CLDC 1.1 compatible.
  */
 public class SplashScreen extends Canvas implements Runnable {
 
     private PythonIDE midlet;
-    private String    devName;
+    private String    vendorName;
+    private int       theme;
+    private int       frame    = 0;
+    private boolean   running  = true;
 
-    // Animation state
-    private int  phase     = 0;
-    private int  tick      = 0;
-    private boolean running = true;
+    // Animation: 30 frames at ~80ms each = ~2.4 s total
+    private static final int TOTAL_FRAMES = 30;
+    private static final int FRAME_MS     = 80;
 
-    // Phase durations in ticks (each tick ~40 ms → 25 fps)
-    private static final int PH0_TICKS = 18;   // dash sweep
-    private static final int PH1_TICKS = 15;   // dash converge
-    private static final int PH2_TICKS = 22;   // type title
-    private static final int PH3_TICKS = 20;   // subtitle flicker
-    private static final int PH4_TICKS = 18;   // dev name scan
-    private static final int PH5_TICKS = 30;   // hold
+    // Theme palettes  [bg, fg, accent, dim]
+    private static final int[][] PALETTES = {
+        {0xFF121212, 0xFFE0E0E0, 0xFF4FC3F7, 0xFF888888},  // 0 Dark
+        {0xFFF5F5F5, 0xFF212121, 0xFF1565C0, 0xFF757575},  // 1 Light
+        {0xFF001100, 0xFF00FF00, 0xFF00CC00, 0xFF005500},  // 2 Hacker
+        {0xFF1A0533, 0xFFFFD54F, 0xFFFF8A65, 0xFF9C4A00},  // 3 Sunset
+    };
 
-    // Dash data
-    private int   numDashes  = 6;
-    private int[] dashX;        // current x positions
-    private int[] dashLen;      // lengths
-    private int[] dashY;        // y positions
-    private boolean[] dashRight; // direction
-
-    // Title type-in
-    private static final String TITLE_STR = "Python IDE";
-    private int typePos = 0;
-
-    // Subtitle flicker
-    private static final String SUBTITLE = "v2.0  J2ME Edition";
-    private boolean[] subFlicker;
-
-    // Bracket animation
-    private int bracketWidth = 0;
-
-    // Screen dims
-    private int W, H, cx, cy;
-
-    // Colors  (monochrome-green terminal aesthetic)
-    private static final int BG      = 0xFF000000;
-    private static final int GREEN   = 0xFF00FF41;
-    private static final int DKGREEN = 0xFF003B00;
-    private static final int WHITE   = 0xFFFFFFFF;
-    private static final int GREY    = 0xFF444444;
-
-    public SplashScreen(PythonIDE midlet, String devName) {
-        this.midlet  = midlet;
-        this.devName = (devName != null && devName.length() > 0)
-                       ? devName : null;
-        W  = getWidth();
-        H  = getHeight();
-        cx = W / 2;
-        cy = H / 2;
-
-        setFullScreenMode(true);
-        initDashes();
-        initSubFlicker();
-    }
-
-    private void initDashes() {
-        numDashes = 7;
-        dashX     = new int[numDashes];
-        dashLen   = new int[numDashes];
-        dashY     = new int[numDashes];
-        dashRight = new boolean[numDashes];
-
-        int spacing = H / (numDashes + 1);
-        for (int i = 0; i < numDashes; i++) {
-            dashY[i]     = spacing * (i + 1);
-            dashLen[i]   = 8 + (i % 3) * 6;
-            dashRight[i] = (i % 2 == 0);
-            dashX[i]     = dashRight[i] ? -dashLen[i] : W;
-        }
-    }
-
-    private void initSubFlicker() {
-        subFlicker = new boolean[SUBTITLE.length()];
-        for (int i = 0; i < subFlicker.length; i++) {
-            subFlicker[i] = false;
-        }
+    public SplashScreen(PythonIDE midlet, String vendorName, int theme) {
+        this.midlet     = midlet;
+        this.vendorName = vendorName;
+        this.theme      = (theme >= 0 && theme < PALETTES.length) ? theme : 0;
     }
 
     public void startAnimation() {
@@ -100,275 +44,89 @@ public class SplashScreen extends Canvas implements Runnable {
         t.start();
     }
 
-    // ── Animation loop ─────────────────────────────────────────────────────
     public void run() {
-        while (running) {
-            tick++;
-            updatePhase();
+        while (running && frame <= TOTAL_FRAMES) {
             repaint();
             serviceRepaints();
-            try { Thread.sleep(40); } catch (InterruptedException e) {}
+            try { Thread.sleep(FRAME_MS); } catch (InterruptedException e) {}
+            frame++;
         }
+        running = false;
         midlet.onSplashDone();
     }
 
-    private void updatePhase() {
-        switch (phase) {
-            case 0: updatePhase0(); break;
-            case 1: updatePhase1(); break;
-            case 2: updatePhase2(); break;
-            case 3: updatePhase3(); break;
-            case 4: updatePhase4(); break;
-            case 5: updatePhase5(); break;
-        }
-    }
-
-    private void updatePhase0() {
-        // Dashes sweep in from edges
-        for (int i = 0; i < numDashes; i++) {
-            int speed = 3 + (i % 3) * 2;
-            if (dashRight[i]) {
-                dashX[i] += speed;
-            } else {
-                dashX[i] -= speed;
-            }
-        }
-        if (tick >= PH0_TICKS) {
-            phase = 1; tick = 0;
-        }
-    }
-
-    private void updatePhase1() {
-        // Dashes converge to center
-        for (int i = 0; i < numDashes; i++) {
-            int targetX = dashRight[i] ? cx - 20 : cx + 20;
-            dashX[i] += (targetX - dashX[i]) / 3;
-        }
-        bracketWidth = (int)(cx * 0.4f * tick / PH1_TICKS);
-        if (tick >= PH1_TICKS) {
-            phase = 2; tick = 0; typePos = 0;
-        }
-    }
-
-    private void updatePhase2() {
-        // Type in title, 1 char every ~2 ticks
-        typePos = (tick * TITLE_STR.length()) / PH2_TICKS;
-        if (typePos > TITLE_STR.length()) typePos = TITLE_STR.length();
-        if (tick >= PH2_TICKS) {
-            typePos = TITLE_STR.length();
-            phase = 3; tick = 0;
-        }
-    }
-
-    private void updatePhase3() {
-        // Flicker subtitle chars on randomly
-        int numOn = (tick * SUBTITLE.length()) / PH3_TICKS;
-        // probabilistic flicker: each off char has 30% chance per tick
-        for (int i = 0; i < subFlicker.length; i++) {
-            if (!subFlicker[i] && (i <= numOn || (tick % 3 == i % 3))) {
-                subFlicker[i] = true;
-            }
-        }
-        if (tick >= PH3_TICKS) {
-            for (int i = 0; i < subFlicker.length; i++) subFlicker[i] = true;
-            phase = 4; tick = 0;
-        }
-    }
-
-    private void updatePhase4() {
-        // Dev-name scan line wipe (no-op if no name)
-        if (tick >= PH4_TICKS) {
-            phase = 5; tick = 0;
-        }
-    }
-
-    private void updatePhase5() {
-        if (tick >= PH5_TICKS) {
-            running = false;
-        }
-    }
-
-    // ── Paint ──────────────────────────────────────────────────────────────
     protected void paint(Graphics g) {
+        int w = getWidth(), h = getHeight();
+        int[] pal = PALETTES[theme];
+        int bg     = pal[0];
+        int fg     = pal[1];
+        int accent = pal[2];
+        int dim    = pal[3];
+
         // Background
-        g.setColor(BG);
-        g.fillRect(0, 0, W, H);
+        g.setColor(bg);
+        g.fillRect(0, 0, w, h);
 
-        // Scan-line overlay (every other row slightly brighter)
-        g.setColor(0xFF001800);
-        for (int y = 0; y < H; y += 2) {
-            g.drawLine(0, y, W, y);
-        }
+        // Progress bar
+        int barW  = w - 40;
+        int barH  = 6;
+        int barX  = 20;
+        int barY  = h * 3 / 4;
+        int filled = (barW * frame) / TOTAL_FRAMES;
+        g.setColor(dim);
+        g.drawRect(barX, barY, barW, barH);
+        g.setColor(accent);
+        g.fillRect(barX + 1, barY + 1, Math.max(0, filled - 2), barH - 2);
 
-        drawBorder(g);
+        // Pulse: scale title opacity by frame
+        float alpha = Math.min(1.0f, frame / 8.0f);
 
-        if (phase >= 0) drawDashes(g);
-        if (phase >= 1) drawBrackets(g);
-        if (phase >= 2) drawTitle(g);
-        if (phase >= 3) drawSubtitle(g);
-        if (phase >= 4) drawDevName(g);
+        // Title  "PY2ME"
+        g.setFont(Font.getFont(Font.FACE_SYSTEM, Font.STYLE_BOLD, Font.SIZE_LARGE));
+        int titleY = h / 3;
+        g.setColor(accent);
+        String title = "PY2ME";
+        int tw = g.getFont().stringWidth(title);
+        g.drawString(title, (w - tw) / 2, titleY, Graphics.LEFT | Graphics.TOP);
 
-        drawCursor(g);
-        drawVersion(g);
-    }
+        // Subtitle "Python for J2ME Phones"
+        g.setFont(Font.getFont(Font.FACE_SYSTEM, Font.STYLE_PLAIN, Font.SIZE_SMALL));
+        String sub = "Python for J2ME Phones";
+        int sw = g.getFont().stringWidth(sub);
+        g.setColor(fg);
+        g.drawString(sub, (w - sw) / 2, titleY + 22, Graphics.LEFT | Graphics.TOP);
 
-    private void drawBorder(Graphics g) {
-        // Corner brackets around screen
-        g.setColor(DKGREEN);
-        int m = 4;
-        int arm = 10;
-        // TL
-        g.drawLine(m, m, m + arm, m);
-        g.drawLine(m, m, m, m + arm);
-        // TR
-        g.drawLine(W - m, m, W - m - arm, m);
-        g.drawLine(W - m, m, W - m, m + arm);
-        // BL
-        g.drawLine(m, H - m, m + arm, H - m);
-        g.drawLine(m, H - m, m, H - m - arm);
-        // BR
-        g.drawLine(W - m, H - m, W - m - arm, H - m);
-        g.drawLine(W - m, H - m, W - m, H - m - arm);
-    }
+        // Version
+        String ver = "v" + PythonIDE.VERSION;
+        int vw = g.getFont().stringWidth(ver);
+        g.setColor(dim);
+        g.drawString(ver, (w - vw) / 2, titleY + 38, Graphics.LEFT | Graphics.TOP);
 
-    private void drawDashes(Graphics g) {
-        for (int i = 0; i < numDashes; i++) {
-            int alpha = (i % 2 == 0) ? 0xFF00FF41 : 0xFF006620;
-            g.setColor(alpha);
-            int x1 = dashX[i];
-            int x2 = dashX[i] + (dashRight[i] ? dashLen[i] : -dashLen[i]);
-            int y  = dashY[i];
-            // Draw thick dash (3px)
-            g.drawLine(x1, y - 1, x2, y - 1);
-            g.drawLine(x1, y,     x2, y);
-            g.drawLine(x1, y + 1, x2, y + 1);
-        }
-    }
+        // Vendor name (bottom)
+        String vendor = vendorName;
+        int vnw = g.getFont().stringWidth(vendor);
+        g.setColor(accent);
+        g.drawString(vendor, (w - vnw) / 2, barY + 18, Graphics.LEFT | Graphics.TOP);
 
-    private void drawBrackets(Graphics g) {
-        if (phase < 1) return;
-        g.setColor(GREEN);
-        int bw = (phase == 1) ? bracketWidth : (int)(cx * 0.38f);
-        int bh = 28;
-        int by = cy - 26;
-        int bx = cx - bw;
-        int ex = cx + bw;
-
-        // Left bracket  [
-        int thick = 2;
-        for (int t = 0; t < thick; t++) {
-            g.drawLine(bx + t,      by,      bx + t,      by + bh); // vert
-            g.drawLine(bx + t,      by,      bx + t + 6,  by);      // top arm
-            g.drawLine(bx + t,      by + bh, bx + t + 6,  by + bh); // bot arm
-        }
-        // Right bracket  ]
-        for (int t = 0; t < thick; t++) {
-            g.drawLine(ex - t,      by,      ex - t,      by + bh);
-            g.drawLine(ex - t,      by,      ex - t - 6,  by);
-            g.drawLine(ex - t,      by + bh, ex - t - 6,  by + bh);
+        // Animated dots
+        if (frame > 5) {
+            StringBuffer dots = new StringBuffer("Loading");
+            int d = (frame / 5) % 4;
+            for (int i = 0; i < d; i++) dots.append('.');
+            int dw = g.getFont().stringWidth(dots.toString());
+            g.setColor(dim);
+            g.drawString(dots.toString(), (w - dw) / 2, barY - 14, Graphics.LEFT | Graphics.TOP);
         }
     }
 
-    private void drawTitle(Graphics g) {
-        if (typePos <= 0) return;
-        Font f = Font.getFont(Font.FACE_MONOSPACE, Font.STYLE_BOLD, Font.SIZE_LARGE);
-        g.setFont(f);
-        g.setColor(GREEN);
-
-        String shown = TITLE_STR.substring(0, typePos);
-        int tw = f.stringWidth(shown);
-        int tx = cx - f.stringWidth(TITLE_STR) / 2;
-        int ty = cy - f.getHeight() / 2 - 4;
-        g.drawString(shown, tx, ty, Graphics.TOP | Graphics.LEFT);
-
-        // Blinking cursor after typed text
-        if (phase == 2 && (tick % 4 < 2)) {
-            g.setColor(WHITE);
-            g.fillRect(tx + tw + 1, ty, 2, f.getHeight());
-        }
-    }
-
-    private void drawSubtitle(Graphics g) {
-        Font f = Font.getFont(Font.FACE_MONOSPACE, Font.STYLE_PLAIN, Font.SIZE_SMALL);
-        g.setFont(f);
-        int ty = cy + 14;
-        int totalW = f.stringWidth(SUBTITLE);
-        int tx = cx - totalW / 2;
-
-        for (int i = 0; i < SUBTITLE.length(); i++) {
-            if (subFlicker[i]) {
-                g.setColor(DKGREEN);
-                // flicker: briefly brighter
-                int color = ((phase == 3) && (tick % 5 == i % 5))
-                    ? WHITE : 0xFF00CC33;
-                g.setColor(color);
-            } else {
-                continue;
-            }
-            char c  = SUBTITLE.charAt(i);
-            int  cw = f.charWidth(c);
-            g.drawChar(c, tx, ty, Graphics.TOP | Graphics.LEFT);
-            tx += cw;
-        }
-    }
-
-    private void drawDevName(Graphics g) {
-        if (devName == null) return;
-        Font f = Font.getFont(Font.FACE_MONOSPACE, Font.STYLE_ITALIC, Font.SIZE_SMALL);
-        g.setFont(f);
-
-        String label = ">> " + devName + " <<";
-        int    tw    = f.stringWidth(label);
-
-        // Scan-line wipe: reveal chars from left based on tick
-        int revealX;
-        if (phase == 4) {
-            revealX = (W * tick) / PH4_TICKS;
-        } else {
-            revealX = W;
-        }
-
-        int tx = cx - tw / 2;
-        int ty = cy + 30;
-
-        // Dim background strip
-        g.setColor(DKGREEN);
-        g.fillRect(tx - 4, ty - 1, tw + 8, f.getHeight() + 2);
-
-        // Clip-draw left portion
-        g.setColor(GREEN);
-        int x = tx;
-        for (int i = 0; i < label.length(); i++) {
-            if (x > tx + revealX - tx) break;
-            char c = label.charAt(i);
-            g.drawChar(c, x, ty, Graphics.TOP | Graphics.LEFT);
-            x += f.charWidth(c);
-        }
-    }
-
-    private void drawCursor(Graphics g) {
-        // Bottom-right blinking terminal cursor
-        if (tick % 6 < 3) {
-            g.setColor(GREEN);
-            g.fillRect(W - 14, H - 12, 8, 2);
-        }
-    }
-
-    private void drawVersion(Graphics g) {
-        Font f = Font.getFont(Font.FACE_MONOSPACE, Font.STYLE_PLAIN, Font.SIZE_SMALL);
-        g.setFont(f);
-        g.setColor(GREY);
-        String v = "MIDP2.0/CLDC1.1";
-        g.drawString(v, W - f.stringWidth(v) - 4, H - f.getHeight() - 2,
-                     Graphics.TOP | Graphics.LEFT);
-    }
-
-    // ── Key input – skip splash ────────────────────────────────────────────
-    protected void keyPressed(int keyCode) {
+    protected void keyPressed(int key) {
+        // tap to skip
         running = false;
+        frame   = TOTAL_FRAMES + 1;
     }
 
     protected void pointerPressed(int x, int y) {
         running = false;
+        frame   = TOTAL_FRAMES + 1;
     }
 }

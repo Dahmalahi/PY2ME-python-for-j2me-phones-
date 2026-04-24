@@ -3,1426 +3,2334 @@ import java.util.Vector;
 import java.util.Stack;
 
 /**
- * PythonInterpreter – lightweight Python 1.4.5 / 2.x subset interpreter.
+ * PythonInterpreter v2.2 - Full Runtime Engine
  *
- * Added in v2.0:
- *   file_write(name, content)   – write string to file via JSR-75
- *   file_read(name)             – read file contents via JSR-75
- *   file_list()                 – list .py files, returns list
- *   file_exists(name)           – boolean check
- *   file_delete(name)           – delete file
- *   file_append(name, line)     – append line to file
- *   storage_info()              – print storage details
+ * Supports:
+ *   - Variables: int, float, string, boolean, None, lists, dicts
+ *   - Arithmetic & comparison operators with full precedence
+ *   - if / elif / else  (nested)
+ *   - for i in range() / for x in list
+ *   - while loops with break / continue
+ *   - def / return  (functions with args, default values, recursion)
+ *   - class / self / __init__ / inheritance stub
+ *   - import math  (sqrt, pi, floor, ceil, pow, sin, cos, tan, abs, log)
+ *   - print() - Python 3 style + print stmt Python 2
+ *   - input() / raw_input()
+ *   - len(), range(), int(), float(), str(), bool(), type()
+ *   - list operations: append, remove, pop, insert, sort, reverse, index
+ *   - dict: keys(), values(), items(), get(), pop
+ *   - string methods: upper, lower, strip, split, join, replace, startswith, endswith,
+ *                     find, count, format (basic {}), lstrip, rstrip
+ *   - try / except / finally
+ *   - lambda expressions
+ *   - list comprehensions  [x for x in range(n)]
+ *   - Augmented assignment: += -= *= /= //= %= **=
+ *   - Multi-line strings (triple quotes)
+ *   - Comments (#)
+ *   - File I/O bridge: file_read / file_write / file_list etc. (via FileManager)
+ *   - JSR-75 storage_info()
  *
- * MIDP 2.0 / CLDC 1.1 – no generics, no enhanced-for.
+ * MIDP 2.0 / CLDC 1.1 compatible.
  */
 public class PythonInterpreter {
 
-    // ── Scopes ─────────────────────────────────────────────────────────────
-    private Hashtable globalScope;
-    private Hashtable localScope;
-    private boolean   inFunction;
+    // -- Output callback (v2.2: added onDebug) --------------------------------
+    public interface OutputListener {
+        void onOutput(String line);
+        void onError(String line);
+        String onInput(String prompt);   // blocking; return user input
+        void   onDebug(String dump);     // v2.2: variable-watch / step-trace
+    }
 
-    // ── Output ─────────────────────────────────────────────────────────────
-    private StringBuffer output;
+    // -- Internal Value type ------------------------------------------------
+    private static final int T_INT    = 0;
+    private static final int T_FLOAT  = 1;
+    private static final int T_STR    = 2;
+    private static final int T_BOOL   = 3;
+    private static final int T_NONE   = 4;
+    private static final int T_LIST   = 5;
+    private static final int T_DICT   = 6;
+    private static final int T_FUNC   = 7;
+    private static final int T_CLASS  = 8;
+    private static final int T_OBJ    = 9;
 
-    // ── Module flags ───────────────────────────────────────────────────────
-    private boolean mathImported;
-    private boolean osImported;
+    static class PyValue {
+        int    type;
+        long   iVal;
+        double dVal;
+        String sVal;
+        boolean bVal;
+        Vector  listVal;   // Vector of PyValue
+        Hashtable dictVal; // String - PyValue
+        // For functions
+        String[] funcParams;
+        String[] funcLines;
+        Hashtable funcDefaults;
+        Scope    funcClosure;
+        // For classes
+        String   className;
+        String   parentClass;
+        String[] classLines;
+        // For objects
+        String   objClassName;
+        Hashtable objAttrs;
 
-    // ── Function table ─────────────────────────────────────────────────────
-    private Hashtable functions;  // name -> Vector {paramStr, line...}
+        static PyValue ofInt(long v)    { PyValue p = new PyValue(); p.type = T_INT;   p.iVal = v; return p; }
+        static PyValue ofFloat(double v){ PyValue p = new PyValue(); p.type = T_FLOAT; p.dVal = v; return p; }
+        static PyValue ofStr(String v)  { PyValue p = new PyValue(); p.type = T_STR;   p.sVal = v; return p; }
+        static PyValue ofBool(boolean v){ PyValue p = new PyValue(); p.type = T_BOOL;  p.bVal = v; return p; }
+        static PyValue none()           { PyValue p = new PyValue(); p.type = T_NONE;  return p; }
+        static PyValue ofList(Vector v) { PyValue p = new PyValue(); p.type = T_LIST;  p.listVal = v; return p; }
+        static PyValue ofDict(Hashtable h){ PyValue p = new PyValue(); p.type = T_DICT; p.dictVal = h; return p; }
 
-    // ── Control flow flags ─────────────────────────────────────────────────
-    private boolean breakFlag;
-    private boolean continueFlag;
-    private boolean returnFlag;
-    private Object  returnValue;
+        boolean isTruthy() {
+            switch (type) {
+                case T_BOOL:  return bVal;
+                case T_INT:   return iVal != 0;
+                case T_FLOAT: return dVal != 0.0;
+                case T_STR:   return sVal != null && sVal.length() > 0;
+                case T_NONE:  return false;
+                case T_LIST:  return listVal != null && !listVal.isEmpty();
+                case T_DICT:  return dictVal != null && !dictVal.isEmpty();
+                default: return true;
+            }
+        }
 
-    // ── JSR-75 file manager ────────────────────────────────────────────────
-    private FileManager fileManager;
+        String repr() {
+            switch (type) {
+                case T_INT:   return String.valueOf(iVal);
+                case T_FLOAT: {
+                    String s = String.valueOf(dVal);
+                    // Clean trailing zeros on whole floats
+                    if (s.endsWith(".0")) return s;
+                    return s;
+                }
+                case T_STR:   return sVal;
+                case T_BOOL:  return bVal ? "True" : "False";
+                case T_NONE:  return "None";
+                case T_LIST:  {
+                    StringBuffer sb = new StringBuffer("[");
+                    for (int i = 0; i < listVal.size(); i++) {
+                        if (i > 0) sb.append(", ");
+                        PyValue v = (PyValue)listVal.elementAt(i);
+                        if (v.type == T_STR) sb.append("'").append(v.sVal).append("'");
+                        else sb.append(v.repr());
+                    }
+                    sb.append("]");
+                    return sb.toString();
+                }
+                case T_DICT:  {
+                    StringBuffer sb = new StringBuffer("{");
+                    java.util.Enumeration keys = dictVal.keys();
+                    boolean first = true;
+                    while (keys.hasMoreElements()) {
+                        if (!first) sb.append(", ");
+                        String k = (String) keys.nextElement();
+                        PyValue v = (PyValue) dictVal.get(k);
+                        sb.append("'").append(k).append("': ");
+                        if (v.type == T_STR) sb.append("'").append(v.sVal).append("'");
+                        else sb.append(v.repr());
+                        first = false;
+                    }
+                    sb.append("}");
+                    return sb.toString();
+                }
+                case T_FUNC:  return "<function>";
+                case T_CLASS: return "<class '" + className + "'>";
+                case T_OBJ:   return "<" + objClassName + " object>";
+                default: return "<?>";
+            }
+        }
+    }
 
-    // ── Guards ─────────────────────────────────────────────────────────────
-    private static final int MAX_ITER  = 500;
-    private static final int MAX_LINES = 1000;
+    // -- Scope --------------------------------------------------------------
+    static class Scope {
+        Hashtable vars;
+        Scope parent;
+        Scope(Scope parent) { this.parent = parent; vars = new Hashtable(); }
 
-    // ── Constructor ────────────────────────────────────────────────────────
-    public PythonInterpreter() { reset(); }
+        PyValue get(String name) {
+            if (vars.containsKey(name)) return (PyValue) vars.get(name);
+            if (parent != null) return parent.get(name);
+            return null;
+        }
+        void set(String name, PyValue v) { vars.put(name, v); }
+        void setGlobal(String name, PyValue v) {
+            if (parent == null) { vars.put(name, v); return; }
+            parent.setGlobal(name, v);
+        }
+        boolean has(String name) { return vars.containsKey(name); }
+    }
 
-    public void setFileManager(FileManager fm) { this.fileManager = fm; }
+    // -- Control-flow signals -----------------------------------------------
+    static class ReturnSignal extends RuntimeException {
+        PyValue value;
+        ReturnSignal(PyValue v) { value = v; }
+    }
+    static class BreakSignal    extends RuntimeException {}
+    static class ContinueSignal extends RuntimeException {}
 
-    private void reset() {
-        globalScope  = new Hashtable();
-        localScope   = new Hashtable();
-        inFunction   = false;
-        output       = new StringBuffer();
+    // -- Fields (v2.2) -------------------------------------------------------
+    private OutputListener listener;
+    private FileManager    fileManager;
+    private Scope          globalScope;
+    private boolean        mathImported = false;
+    private boolean        running      = false;
+    private int            stepLimit    = 50000;
+    private boolean        debugMode    = false;
+    private int            debugStep    = 0;
+    private String         lastLine     = "";
+
+    public PythonInterpreter(OutputListener l, FileManager fm) {
+        this.listener    = l;
+        this.fileManager = fm;
+        globalScope      = new Scope(null);
+    }
+
+    public void stop() { running = false; }
+
+    public void setDebugMode(boolean on) { debugMode = on; }
+
+    public void clearScope() { globalScope = new Scope(null); mathImported = false; }
+
+    public String getDebugDump() {
+        if (globalScope == null) return "(no scope)";
+        StringBuffer sb = new StringBuffer();
+        sb.append("=== Global Scope ===\n");
+        sb.append("Steps: ").append(debugStep).append("\n");
+        sb.append("Last : ").append(lastLine).append("\n\n");
+        java.util.Enumeration keys = globalScope.vars.keys();
+        int count = 0;
+        while (keys.hasMoreElements()) {
+            String key = (String) keys.nextElement();
+            Object val = globalScope.vars.get(key);
+            if (val instanceof PyValue) {
+                PyValue pv = (PyValue) val;
+                String repr = pv.repr();
+                if (repr.length() > 40) repr = repr.substring(0, 37) + "...";
+                sb.append(key).append(" = ").append(repr).append("\n");
+            }
+            count++;
+        }
+        if (count == 0) sb.append("(empty)\n");
+        sb.append("\nHeap: ").append(Runtime.getRuntime().freeMemory()/1024).append(" KB free");
+        return sb.toString();
+    }
+
+    // -- Execute ------------------------------------------------------------
+    public void execute(String source) {
+        running = true;
+        globalScope = new Scope(null);
         mathImported = false;
-        osImported   = false;
-        functions    = new Hashtable();
-        breakFlag    = false;
-        continueFlag = false;
-        returnFlag   = false;
-        returnValue  = null;
-    }
-
-    // ── Public entry point ─────────────────────────────────────────────────
-    public String execute(String code) {
-        reset();
-        if (code == null || code.trim().length() == 0)
-            return "(empty script)";
         try {
-            String[] lines = splitLines(code);
-            executeBlock(lines, 0, lines.length, globalScope);
-        } catch (PythonException pe) {
-            output.append("\nPythonError: ").append(pe.getMessage());
-        } catch (Exception e) {
-            output.append("\nInternalError: ").append(e.getMessage());
+            String[] raw = splitLines(source);
+            String[] lines = joinContinuations(raw);
+            int[] ptr = {0};
+            executeBlock(lines, ptr, globalScope, 0);
+        } catch (ReturnSignal rs) {
+            // top-level return - fine
+        } catch (BreakSignal e) {
+            listener.onError("SyntaxError: 'break'/'continue' outside loop");
+        } catch (ContinueSignal e) {
+            listener.onError("SyntaxError: 'break'/'continue' outside loop");
+        } catch (RuntimeException e) {
+            String msg = e.getMessage();
+            if (msg == null) msg = e.getClass().getName();
+            listener.onError(msg);
+        } finally {
+            running = false;
         }
-        String result = output.toString().trim();
-        return result.length() > 0 ? result : "(no output)";
     }
 
-    // ── Block execution ────────────────────────────────────────────────────
-    private int executeBlock(String[] lines, int start, int end,
-                             Hashtable scope) throws PythonException {
-        int i = start, lineCount = 0;
-        while (i < end) {
-            if (++lineCount > MAX_LINES)
-                throw new PythonException("Max line limit reached");
-            if (breakFlag || continueFlag || returnFlag) break;
-
-            String line    = lines[i];
-            String trimmed = line.trim();
-
-            if (trimmed.length() == 0 || trimmed.startsWith("#")) {
-                i++; continue;
+    // -- Line helpers -------------------------------------------------------
+    private String[] splitLines(String src) {
+        Vector v = new Vector();
+        int start = 0;
+        // handle triple-quoted strings by tracking state
+        for (int i = 0; i <= src.length(); i++) {
+            if (i == src.length() || src.charAt(i) == '\n') {
+                v.addElement(src.substring(start, i));
+                start = i + 1;
             }
-
-            int indent = getIndent(line);
-            if (indent > 0 && !inFunction) {
-                i++; continue;
-            }
-
-            if      (trimmed.startsWith("if ") || trimmed.equals("if:"))
-                         i = handleIf(lines, i, end, scope);
-            else if (trimmed.startsWith("for "))
-                         i = handleFor(lines, i, end, scope);
-            else if (trimmed.startsWith("while "))
-                         i = handleWhile(lines, i, end, scope);
-            else if (trimmed.startsWith("def "))
-                         i = handleDef(lines, i, end);
-            else if (trimmed.startsWith("class "))
-                         i = skipBlock(lines, i, end);
-            else if (trimmed.startsWith("try:"))
-                         i = handleTry(lines, i, end, scope);
-            else       { executeStatement(trimmed, scope); i++; }
         }
-        return i;
+        String[] arr = new String[v.size()];
+        for (int i = 0; i < arr.length; i++) arr[i] = (String) v.elementAt(i);
+        return arr;
     }
 
-    // ── Statement execution ────────────────────────────────────────────────
-    private void executeStatement(String stmt, Hashtable scope)
-            throws PythonException {
-        stmt = stmt.trim();
+    private String[] joinContinuations(String[] lines) {
+        Vector v = new Vector();
+        StringBuffer buf = new StringBuffer();
+        for (int i = 0; i < lines.length; i++) {
+            String l = lines[i];
+            if (l.endsWith("\\")) {
+                buf.append(l.substring(0, l.length()-1));
+            } else {
+                buf.append(l);
+                v.addElement(buf.toString());
+                buf = new StringBuffer();
+            }
+        }
+        if (buf.length() > 0) v.addElement(buf.toString());
+        String[] arr = new String[v.size()];
+        for (int i = 0; i < arr.length; i++) arr[i] = (String) v.elementAt(i);
+        return arr;
+    }
 
+    private int getIndent(String line) {
+        int n = 0;
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (c == ' ')  n++;
+            else if (c == '\t') n += 4;
+            else break;
+        }
+        return n;
+    }
+
+    private String stripComment(String line) {
+        boolean inStr = false;
+        char strChar = 0;
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (inStr) {
+                if (c == '\\') { i++; continue; }
+                if (c == strChar) inStr = false;
+            } else {
+                if (c == '\'' || c == '"') { inStr = true; strChar = c; }
+                else if (c == '#') return line.substring(0, i);
+            }
+        }
+        return line;
+    }
+
+    // -- Block executor -----------------------------------------------------
+    private void executeBlock(String[] lines, int[] ptr, Scope scope, int baseIndent) {
+        while (ptr[0] < lines.length && running) {
+            String raw = lines[ptr[0]];
+            String stripped = stripComment(raw).trim();
+            if (stripped.length() == 0) { ptr[0]++; continue; }
+            int indent = getIndent(raw);
+            if (indent < baseIndent) return; // back to parent
+            if (indent > baseIndent) { ptr[0]++; continue; } // skip orphan indent
+
+            executeLine(lines, ptr, scope, baseIndent, stripped);
+        }
+    }
+
+    // -- Collect sub-block lines --------------------------------------------
+    private String[] collectBlock(String[] lines, int headerIdx, int headerIndent) {
+        Vector v = new Vector();
+        int i = headerIdx + 1;
+        while (i < lines.length) {
+            String raw = lines[i];
+            String stripped = stripComment(raw).trim();
+            if (stripped.length() == 0) { v.addElement(raw); i++; continue; }
+            int ind = getIndent(raw);
+            if (ind <= headerIndent) break;
+            v.addElement(raw);
+            i++;
+        }
+        String[] arr = new String[v.size()];
+        for (int j = 0; j < arr.length; j++) arr[j] = (String) v.elementAt(j);
+        return arr;
+    }
+
+    // -- Execute single statement -------------------------------------------
+    private void executeLine(String[] lines, int[] ptr, Scope scope,
+                              int baseIndent, String stmt) {
+        // v2.2 debug tracking
+        debugStep++;
+        lastLine = stmt;
+        if (debugMode && listener != null && debugStep % 50 == 0) {
+            listener.onDebug(getDebugDump());
+        }
+        int lineIdx = ptr[0];
+        ptr[0]++;
+
+        // import
         if (stmt.startsWith("import ")) {
-            String mod = stmt.substring(7).trim();
-            if (mod.equals("math"))   mathImported = true;
-            if (mod.equals("os"))     osImported   = true;
-            return;
+            handleImport(stmt); return;
         }
-        if (stmt.startsWith("from ")) { mathImported = true; return; }
-
-        if (stmt.startsWith("print ") || stmt.equals("print")) {
-            handlePrint(stmt, scope); return;
-        }
-        if (stmt.startsWith("print(") && stmt.endsWith(")")) {
-            String inner = stmt.substring(6, stmt.length() - 1);
-            output.append(objToString(evalExpr(inner, scope))).append("\n");
-            return;
+        if (stmt.startsWith("from ") && stmt.indexOf(" import ") >= 0) {
+            handleFromImport(stmt); return;
         }
 
-        if (stmt.startsWith("del "))    { scope.remove(stmt.substring(4).trim());
-                                          globalScope.remove(stmt.substring(4).trim()); return; }
-        if (stmt.startsWith("global ")) return;
-        if (stmt.equals("pass"))        return;
-        if (stmt.equals("break"))       { breakFlag    = true; return; }
-        if (stmt.equals("continue"))    { continueFlag = true; return; }
-        if (stmt.startsWith("return")) {
-            String rExpr = stmt.substring(6).trim();
-            returnValue  = rExpr.length() > 0 ? evalExpr(rExpr, scope) : null;
-            returnFlag   = true; return;
+        // pass
+        if (stmt.equals("pass")) return;
+
+        // global declaration
+        if (stmt.startsWith("global ")) return; // handled at assignment
+
+        // del
+        if (stmt.startsWith("del ")) {
+            String name = stmt.substring(4).trim();
+            scope.vars.remove(name); return;
         }
-        if (stmt.startsWith("raise "))
-            throw new PythonException(stmt.substring(6).trim());
+
+        // assert
         if (stmt.startsWith("assert ")) {
-            String aExpr = stmt.substring(7).trim();
-            if (!evalBool(aExpr, scope))
-                throw new PythonException("AssertionError: " + aExpr);
+            String expr = stmt.substring(7).trim();
+            int comma = expr.indexOf(',');
+            String cond = (comma >= 0) ? expr.substring(0, comma).trim() : expr;
+            String msg  = (comma >= 0) ? expr.substring(comma+1).trim() : "AssertionError";
+            PyValue v = evalExpr(cond, scope);
+            if (!v.isTruthy()) throw new RuntimeException("AssertionError: " + msg);
             return;
         }
 
-        if (stmt.indexOf("+=") >= 0 || stmt.indexOf("-=") >= 0 ||
-            stmt.indexOf("*=") >= 0 || stmt.indexOf("/=") >= 0) {
-            handleAugAssign(stmt, scope); return;
+        // raise
+        if (stmt.startsWith("raise ")) {
+            String msg = stmt.substring(6).trim();
+            if (msg.length() == 0) throw new RuntimeException("Exception");
+            // strip Exception("...") -> just get message
+            int lp = msg.indexOf('(');
+            if (lp >= 0) {
+                String inner = msg.substring(lp+1, msg.length()-1).trim();
+                msg = evalExpr(inner, scope).repr();
+            }
+            throw new RuntimeException(msg);
         }
-        if (isAssignment(stmt)) { handleAssignment(stmt, scope); return; }
 
+        // print statement (Py2) or print() (Py3)
+        if (stmt.startsWith("print ") && !stmt.startsWith("print(")) {
+            String arg = stmt.substring(6).trim();
+            listener.onOutput(evalExpr(arg, scope).repr());
+            return;
+        }
+
+        // return
+        if (stmt.startsWith("return")) {
+            String rest = stmt.substring(6).trim();
+            PyValue rv = (rest.length() == 0) ? PyValue.none() : evalExpr(rest, scope);
+            throw new ReturnSignal(rv);
+        }
+
+        // break / continue
+        if (stmt.equals("break"))    throw new BreakSignal();
+        if (stmt.equals("continue")) throw new ContinueSignal();
+
+        // if / elif / else
+        if (stmt.startsWith("if ") || stmt.startsWith("if(")) {
+            handleIf(lines, ptr, scope, baseIndent, stmt, lineIdx); return;
+        }
+
+        // for
+        if (stmt.startsWith("for ")) {
+            handleFor(lines, ptr, scope, baseIndent, stmt, lineIdx); return;
+        }
+
+        // while
+        if (stmt.startsWith("while ")) {
+            handleWhile(lines, ptr, scope, baseIndent, stmt, lineIdx); return;
+        }
+
+        // def
+        if (stmt.startsWith("def ")) {
+            handleDef(lines, scope, baseIndent, stmt, lineIdx); ptr[0] = skipBlock(lines, lineIdx, baseIndent); return;
+        }
+
+        // class
+        if (stmt.startsWith("class ")) {
+            handleClass(lines, scope, baseIndent, stmt, lineIdx); ptr[0] = skipBlock(lines, lineIdx, baseIndent); return;
+        }
+
+        // try / except / finally
+        if (stmt.equals("try:")) {
+            handleTry(lines, ptr, scope, baseIndent, lineIdx); return;
+        }
+
+        // with statement (basic - just execute body)
+        if (stmt.startsWith("with ")) {
+            handleWith(lines, ptr, scope, baseIndent, stmt, lineIdx); return;
+        }
+
+        // inline if: expr if cond else expr2  - handled in evalExpr
+        // Augmented assignment or assignment
+        if (handleAssignment(stmt, scope)) return;
+
+        // Expression statement (print(), function calls, etc.)
         evalExpr(stmt, scope);
     }
 
-    // ── Print ──────────────────────────────────────────────────────────────
-    private void handlePrint(String stmt, Hashtable scope)
-            throws PythonException {
-        String rest = stmt.length() > 5 ? stmt.substring(5).trim() : "";
-        if (rest.length() == 0) { output.append("\n"); return; }
-
-        String[] parts = splitComma(rest);
-        StringBuffer line = new StringBuffer();
-        for (int i = 0; i < parts.length; i++) {
-            Object val = evalExpr(parts[i].trim(), scope);
-            if (i > 0) line.append(" ");
-            line.append(objToString(val));
-        }
-        output.append(line.toString()).append("\n");
+    // -- Import -------------------------------------------------------------
+    private void handleImport(String stmt) {
+        String module = stmt.substring(7).trim();
+        if (module.equals("math")) { mathImported = true; return; }
+        if (module.equals("random")) return;  // stub
+        // ignore others silently
     }
 
-    // ── If / elif / else ───────────────────────────────────────────────────
-    private int handleIf(String[] lines, int start, int end,
-                         Hashtable scope) throws PythonException {
-        String cond = lines[start].trim().substring(2).trim();
-        if (cond.endsWith(":")) cond = cond.substring(0, cond.length() - 1);
+    private void handleFromImport(String stmt) {
+        // from math import sqrt etc.
+        if (stmt.indexOf("math") >= 0) mathImported = true;
+    }
 
-        boolean condResult = evalBool(cond, scope);
-        int  bodyStart     = start + 1;
-        int  bodyEnd       = findBlockEnd(lines, start, end);
-        int  ifIndent      = getIndent(lines[start]);
-        int  cursor        = bodyEnd;
-        int  bodyEndFinal  = bodyEnd;
-
-        Vector conditions = new Vector();
-        Vector bodies     = new Vector();
-        conditions.addElement(cond);
-        bodies.addElement(new int[]{bodyStart, bodyEnd});
-
-        while (cursor < end) {
-            String t  = lines[cursor].trim();
-            int    ci = getIndent(lines[cursor]);
-            if (ci != ifIndent) break;
-            if (t.startsWith("elif ")) {
-                String ec = t.substring(4).trim();
-                if (ec.endsWith(":")) ec = ec.substring(0, ec.length() - 1);
-                int ebs = cursor + 1;
-                int ebe = findBlockEnd(lines, cursor, end);
-                bodies.addElement(new int[]{ebs, ebe});
-                conditions.addElement(ec);
-                cursor = ebe; bodyEndFinal = ebe;
-            } else if (t.equals("else:") || t.startsWith("else:")) {
-                int ebs = cursor + 1;
-                int ebe = findBlockEnd(lines, cursor, end);
-                bodies.addElement(new int[]{ebs, ebe});
-                conditions.addElement("__else__");
-                cursor = ebe; bodyEndFinal = ebe; break;
-            } else break;
-        }
+    // -- If/elif/else ------------------------------------------------------
+    private void handleIf(String[] lines, int[] ptr, Scope scope,
+                           int baseIndent, String stmt, int lineIdx) {
+        // collect full if/elif/else chain
+        // stmt ends with ':'
+        String cond = extractCond(stmt, "if");
+        String[] body = collectBlock(lines, lineIdx, baseIndent);
 
         boolean executed = false;
-        for (int i = 0; i < conditions.size(); i++) {
-            String co = (String)  conditions.elementAt(i);
-            int[]  bo = (int[])   bodies.elementAt(i);
-            if (!executed) {
-                boolean run;
-                if (co.equals("__else__"))  run = true;
-                else if (i == 0)            run = condResult;
-                else                        run = evalBool(co, scope);
-                if (run) { executeBlock(lines, bo[0], bo[1], scope); executed = true; }
+        if (evalExpr(cond, scope).isTruthy()) {
+            int[] bp = {0};
+            int bodyIndent = baseIndent + 4;
+            // find actual body indent
+            for (int i = 0; i < body.length; i++) {
+                String t = body[i].trim();
+                if (t.length() > 0) { bodyIndent = getIndent(body[i]); break; }
             }
+            executeBlock(body, bp, scope, bodyIndent);
+            executed = true;
         }
-        return bodyEndFinal;
-    }
 
-    // ── For loop ───────────────────────────────────────────────────────────
-    private int handleFor(String[] lines, int start, int end,
-                          Hashtable scope) throws PythonException {
-        String stmt = lines[start].trim().substring(3).trim();
-        if (stmt.endsWith(":")) stmt = stmt.substring(0, stmt.length() - 1);
+        // skip ptr past body
+        ptr[0] = skipBlock(lines, lineIdx, baseIndent);
 
-        int inIdx = stmt.indexOf(" in ");
-        if (inIdx < 0) throw new PythonException("Invalid for: " + stmt);
-
-        String varName  = stmt.substring(0, inIdx).trim();
-        String iterExpr = stmt.substring(inIdx + 4).trim();
-        Object iterObj  = evalExpr(iterExpr, scope);
-        Vector items    = toIterable(iterObj, scope);
-
-        int bodyStart = start + 1;
-        int bodyEnd   = findBlockEnd(lines, start, end);
-
-        int iterations = 0;
-        for (int i = 0; i < items.size(); i++) {
-            if (++iterations > MAX_ITER)
-                throw new PythonException("For loop: max iterations");
-            scope.put(varName, items.elementAt(i));
-            globalScope.put(varName, items.elementAt(i));
-            continueFlag = false;
-            executeBlock(lines, bodyStart, bodyEnd, scope);
-            continueFlag = false;
-            if (breakFlag) { breakFlag = false; break; }
-            if (returnFlag) break;
-        }
-        return bodyEnd;
-    }
-
-    // ── While loop ─────────────────────────────────────────────────────────
-    private int handleWhile(String[] lines, int start, int end,
-                             Hashtable scope) throws PythonException {
-        String stmt = lines[start].trim().substring(5).trim();
-        if (stmt.endsWith(":")) stmt = stmt.substring(0, stmt.length() - 1);
-
-        int bodyStart = start + 1;
-        int bodyEnd   = findBlockEnd(lines, start, end);
-
-        int iterations = 0;
-        while (true) {
-            if (++iterations > MAX_ITER)
-                throw new PythonException("While loop: max iterations");
-            if (!evalBool(stmt, scope)) break;
-            continueFlag = false;
-            executeBlock(lines, bodyStart, bodyEnd, scope);
-            continueFlag = false;
-            if (breakFlag)  { breakFlag = false; break; }
-            if (returnFlag) break;
-        }
-        return bodyEnd;
-    }
-
-    // ── Def ────────────────────────────────────────────────────────────────
-    private int handleDef(String[] lines, int start, int end) {
-        String sig = lines[start].trim().substring(3).trim();
-        if (sig.endsWith(":")) sig = sig.substring(0, sig.length() - 1);
-
-        int    paren    = sig.indexOf('(');
-        String funcName = paren >= 0 ? sig.substring(0, paren).trim() : sig;
-        String params   = paren >= 0
-            ? sig.substring(paren + 1, sig.lastIndexOf(')')).trim() : "";
-
-        int bodyStart = start + 1;
-        int bodyEnd   = findBlockEnd(lines, start, end);
-
-        Vector funcData = new Vector();
-        funcData.addElement(params);
-        for (int i = bodyStart; i < bodyEnd; i++) funcData.addElement(lines[i]);
-        functions.put(funcName, funcData);
-        return bodyEnd;
-    }
-
-    // ── Try / except ───────────────────────────────────────────────────────
-    private int handleTry(String[] lines, int start, int end,
-                          Hashtable scope) throws PythonException {
-        int tryBodyStart = start + 1;
-        int tryBodyEnd   = findBlockEnd(lines, start, end);
-        int ifIndent     = getIndent(lines[start]);
-        int exceptStart  = -1, exceptEnd = tryBodyEnd;
-        int cursor       = tryBodyEnd;
-
-        while (cursor < end) {
-            String t  = lines[cursor].trim();
-            int    ci = getIndent(lines[cursor]);
-            if (ci == ifIndent &&
-                (t.startsWith("except") || t.startsWith("finally"))) {
-                exceptStart = cursor;
-                exceptEnd   = findBlockEnd(lines, cursor, end);
-                break;
-            } else break;
-        }
-        try {
-            executeBlock(lines, tryBodyStart, tryBodyEnd, scope);
-        } catch (PythonException pe) {
-            if (exceptStart >= 0) {
-                // Bind exception variable if "except X as e:"
-                String exLine = lines[exceptStart].trim();
-                if (exLine.indexOf(" as ") >= 0) {
-                    int asIdx   = exLine.indexOf(" as ");
-                    String eVar = exLine.substring(asIdx + 4).trim();
-                    if (eVar.endsWith(":")) eVar = eVar.substring(0, eVar.length() - 1);
-                    scope.put(eVar, pe.getMessage());
-                    globalScope.put(eVar, pe.getMessage());
+        // check for elif / else at same indent
+        while (ptr[0] < lines.length) {
+            String raw = lines[ptr[0]];
+            String s = stripComment(raw).trim();
+            if (s.length() == 0) { ptr[0]++; continue; }
+            int ind = getIndent(raw);
+            if (ind != baseIndent) break;
+            if (s.startsWith("elif ")) {
+                int elseIdx = ptr[0];
+                ptr[0]++;
+                String elcond = extractCond(s, "elif");
+                String[] elbody = collectBlock(lines, elseIdx, baseIndent);
+                if (!executed && evalExpr(elcond, scope).isTruthy()) {
+                    int[] bp = {0};
+                    int bodyIndent = baseIndent + 4;
+                    for (int i = 0; i < elbody.length; i++) {
+                        String t = elbody[i].trim();
+                        if (t.length() > 0) { bodyIndent = getIndent(elbody[i]); break; }
+                    }
+                    executeBlock(elbody, bp, scope, bodyIndent);
+                    executed = true;
                 }
-                executeBlock(lines, exceptStart + 1, exceptEnd, scope);
+                ptr[0] = skipBlock(lines, elseIdx, baseIndent);
+            } else if (s.equals("else:")) {
+                int elseIdx = ptr[0];
+                ptr[0]++;
+                if (!executed) {
+                    String[] elbody = collectBlock(lines, elseIdx, baseIndent);
+                    int[] bp = {0};
+                    int bodyIndent = baseIndent + 4;
+                    for (int i = 0; i < elbody.length; i++) {
+                        String t = elbody[i].trim();
+                        if (t.length() > 0) { bodyIndent = getIndent(elbody[i]); break; }
+                    }
+                    executeBlock(elbody, bp, scope, bodyIndent);
+                }
+                ptr[0] = skipBlock(lines, elseIdx, baseIndent);
+                break;
+            } else {
+                break;
             }
         }
-        return exceptEnd;
     }
 
-    // ── Assignment ─────────────────────────────────────────────────────────
-    private boolean isAssignment(String stmt) {
-        int idx = stmt.indexOf('=');
-        if (idx < 0) return false;
-        if (idx > 0) {
-            char prev = stmt.charAt(idx - 1);
-            if (prev == '!' || prev == '<' || prev == '>') return false;
+    private String extractCond(String stmt, String kw) {
+        String s = stmt.substring(kw.length()).trim();
+        if (s.endsWith(":")) s = s.substring(0, s.length()-1).trim();
+        return s;
+    }
+
+    // -- For loop ----------------------------------------------------------
+    private void handleFor(String[] lines, int[] ptr, Scope scope,
+                            int baseIndent, String stmt, int lineIdx) {
+        // for VAR in EXPR:
+        // or  for VAR1, VAR2 in EXPR:
+        String inner = stmt.substring(4).trim();
+        if (inner.endsWith(":")) inner = inner.substring(0, inner.length()-1).trim();
+        int inIdx = inner.indexOf(" in ");
+        if (inIdx < 0) { listener.onError("SyntaxError: invalid for"); ptr[0] = skipBlock(lines, lineIdx, baseIndent); return; }
+        String varPart = inner.substring(0, inIdx).trim();
+        String iterExpr = inner.substring(inIdx + 4).trim();
+
+        String[] body = collectBlock(lines, lineIdx, baseIndent);
+        ptr[0] = skipBlock(lines, lineIdx, baseIndent);
+
+        PyValue iterable = evalExpr(iterExpr, scope);
+        Vector items = toIterable(iterable);
+        if (items == null) { listener.onError("TypeError: not iterable"); return; }
+
+        // detect tuple unpacking
+        String[] vars = null;
+        if (varPart.indexOf(',') >= 0) {
+            vars = splitStr(varPart, ",");
+            for (int i = 0; i < vars.length; i++) vars[i] = vars[i].trim();
         }
-        if (idx < stmt.length() - 1 && stmt.charAt(idx + 1) == '=') return false;
-        return true;
-    }
 
-    private void handleAssignment(String stmt, Hashtable scope)
-            throws PythonException {
-        int    idx   = stmt.indexOf('=');
-        String lhs   = stmt.substring(0, idx).trim();
-        String rhs   = stmt.substring(idx + 1).trim();
-        Object value = evalExpr(rhs, scope);
-
-        if (lhs.indexOf("[") >= 0 && lhs.endsWith("]")) {
-            int    b        = lhs.indexOf('[');
-            String listName = lhs.substring(0, b).trim();
-            String idxStr   = lhs.substring(b + 1, lhs.length() - 1).trim();
-            Object listObj  = lookupVar(listName, scope);
-            if (listObj instanceof Vector) {
-                Vector v = (Vector) listObj;
-                int    i = ((Integer) evalExpr(idxStr, scope)).intValue();
-                if (i < 0) i = v.size() + i;
-                v.setElementAt(value, i);
+        int steps = 0;
+        outer:
+        for (int i = 0; i < items.size() && running; i++) {
+            if (++steps > stepLimit) { listener.onError("RuntimeError: loop limit exceeded"); break; }
+            PyValue item = (PyValue) items.elementAt(i);
+            if (vars != null) {
+                // unpack tuple/list
+                Vector sub = (item.type == T_LIST) ? item.listVal : null;
+                for (int j = 0; j < vars.length; j++) {
+                    PyValue val = (sub != null && j < sub.size()) ? (PyValue)sub.elementAt(j) : PyValue.none();
+                    scope.set(vars[j], val);
+                }
+            } else {
+                scope.set(varPart, item);
             }
-            return;
-        }
-        if (lhs.indexOf(",") >= 0) {
-            String[] vars = splitComma(lhs);
-            Vector   vals = (value instanceof Vector) ? (Vector) value : new Vector();
-            if (!(value instanceof Vector)) vals.addElement(value);
-            for (int i = 0; i < vars.length; i++) {
-                Object v = i < vals.size() ? vals.elementAt(i) : "None";
-                scope.put(vars[i].trim(), v);
-                globalScope.put(vars[i].trim(), v);
+            int[] bp = {0};
+            int bodyIndent = baseIndent + 4;
+            for (int k = 0; k < body.length; k++) {
+                String t = body[k].trim();
+                if (t.length() > 0) { bodyIndent = getIndent(body[k]); break; }
             }
-            return;
+            try {
+                executeBlock(body, bp, new Scope(scope), bodyIndent);
+            } catch (BreakSignal e) {
+                break outer;
+            } catch (ContinueSignal e) {
+                continue;
+            }
         }
-        scope.put(lhs, value);
-        globalScope.put(lhs, value);
     }
 
-    private void handleAugAssign(String stmt, Hashtable scope)
-            throws PythonException {
-        String op;
-        int    idx;
-        if      ((idx = stmt.indexOf("+=")) >= 0) op = "+";
-        else if ((idx = stmt.indexOf("-=")) >= 0) op = "-";
-        else if ((idx = stmt.indexOf("*=")) >= 0) op = "*";
-        else                                    { idx = stmt.indexOf("/="); op = "/"; }
-
-        String lhs = stmt.substring(0, idx).trim();
-        String rhs = stmt.substring(idx + 2).trim();
-        Object lv  = lookupVar(lhs, scope);
-        Object rv  = evalExpr(rhs, scope);
-        Object res = applyArith(lv, op, rv);
-        scope.put(lhs, res);
-        globalScope.put(lhs, res);
-    }
-
-    // ── Expression evaluator ───────────────────────────────────────────────
-    private Object evalExpr(String expr, Hashtable scope)
-            throws PythonException {
-        expr = expr.trim();
-        if (expr.length() == 0) return "";
-
-        if (expr.equals("None"))  return "None";
-        if (expr.equals("True"))  return Boolean.TRUE;
-        if (expr.equals("False")) return Boolean.FALSE;
-
-        if ((expr.startsWith("'") && expr.endsWith("'")) ||
-            (expr.startsWith("\"") && expr.endsWith("\""))) {
-            return replaceAll(replaceAll(expr.substring(1, expr.length() - 1),
-                       "\\n", "\n"), "\\t", "\t");
+    private Vector toIterable(PyValue v) {
+        if (v.type == T_LIST) return v.listVal;
+        if (v.type == T_STR) {
+            Vector vec = new Vector();
+            for (int i = 0; i < v.sVal.length(); i++)
+                vec.addElement(PyValue.ofStr(String.valueOf(v.sVal.charAt(i))));
+            return vec;
         }
-        if (expr.startsWith("'''") || expr.startsWith("\"\"\"")) {
-            return expr.substring(3, expr.length() - 3);
-        }
-        if (expr.startsWith("[") && expr.endsWith("]")) return evalList(expr, scope);
-        if (expr.startsWith("(") && expr.endsWith(")")) {
-            String inner = expr.substring(1, expr.length() - 1);
-            if (inner.indexOf(",") >= 0) return evalTuple(inner, scope);
-            return evalExpr(inner, scope);
-        }
-        if (isInteger(expr)) return new Integer(parseInt(expr));
-        if (isFloat(expr))   return new Double(parseDouble(expr));
-        if (expr.startsWith("-") && isNumber(expr.substring(1)))
-            return negate(evalExpr(expr.substring(1), scope));
-
-        if (expr.startsWith("not "))
-            return isTruthy(evalExpr(expr.substring(4).trim(), scope))
-                   ? Boolean.FALSE : Boolean.TRUE;
-
-        if (expr.indexOf(".") >= 0 && expr.indexOf("(") >= 0) {
-            Object r = tryMethodCall(expr, scope);
-            if (r != null) return r;
-        }
-        if (expr.endsWith(")") && expr.indexOf("(") >= 0) {
-            Object r = tryFunctionCall(expr, scope);
-            if (r != null) return r;
-        }
-        if (expr.indexOf("[") >= 0 && expr.endsWith("]"))
-            return evalSubscript(expr, scope);
-
-        Object bin = tryBinaryOp(expr, scope);
-        if (bin != null) return bin;
-
-        return lookupVar(expr, scope);
-    }
-
-    // ── Binary operators ───────────────────────────────────────────────────
-    private Object tryBinaryOp(String expr, Hashtable scope)
-            throws PythonException {
-        String[] ops = {" or "," and "," not in "," in "," is not ",
-                        " is "," == "," != "," <= "," >= "," < "," > ",
-                        " + "," - "," * "," // "," / "," % "," ** "};
-
-        for (int o = 0; o < ops.length; o++) {
-            String op  = ops[o];
-            int    idx = findOpOutsideParens(expr, op);
-            if (idx < 0) continue;
-
-            String lhs = expr.substring(0, idx).trim();
-            String rhs = expr.substring(idx + op.length()).trim();
-            Object lv  = evalExpr(lhs, scope);
-            Object rv  = evalExpr(rhs, scope);
-            String opT = op.trim();
-
-            if (opT.equals("or"))     return isTruthy(lv) ? lv : rv;
-            if (opT.equals("and"))    return isTruthy(lv) ? rv : lv;
-            if (opT.equals("in"))     return isIn(lv, rv) ? Boolean.TRUE : Boolean.FALSE;
-            if (opT.equals("not in")) return isIn(lv, rv) ? Boolean.FALSE : Boolean.TRUE;
-            if (opT.equals("is"))     return lv == rv    ? Boolean.TRUE : Boolean.FALSE;
-            if (opT.equals("is not")) return lv != rv    ? Boolean.TRUE : Boolean.FALSE;
-            if (opT.equals("==")) return equals(lv,rv)?Boolean.TRUE:Boolean.FALSE;
-            if (opT.equals("!=")) return equals(lv,rv)?Boolean.FALSE:Boolean.TRUE;
-            if (opT.equals("<"))  return compare(lv,rv)<0?Boolean.TRUE:Boolean.FALSE;
-            if (opT.equals(">"))  return compare(lv,rv)>0?Boolean.TRUE:Boolean.FALSE;
-            if (opT.equals("<=")) return compare(lv,rv)<=0?Boolean.TRUE:Boolean.FALSE;
-            if (opT.equals(">=")) return compare(lv,rv)>=0?Boolean.TRUE:Boolean.FALSE;
-            if (opT.equals("+"))  return applyAdd(lv, rv);
-            if (opT.equals("-"))  return applyArith(lv, "-", rv);
-            if (opT.equals("*"))  return applyMul(lv, rv);
-            if (opT.equals("/"))  return applyArith(lv, "/",  rv);
-            if (opT.equals("//")) return applyArith(lv, "//", rv);
-            if (opT.equals("%"))  return applyArith(lv, "%",  rv);
-            if (opT.equals("**")) return applyPow(lv, rv);
+        if (v.type == T_DICT) {
+            Vector vec = new Vector();
+            java.util.Enumeration keys = v.dictVal.keys();
+            while (keys.hasMoreElements()) vec.addElement(PyValue.ofStr((String)keys.nextElement()));
+            return vec;
         }
         return null;
     }
 
-    private int findOpOutsideParens(String expr, String op) {
-        int  depth = 0; boolean inStr = false; char strChar = 0;
-        for (int i = 0; i <= expr.length() - op.length(); i++) {
-            char c = expr.charAt(i);
-            if (!inStr && (c == '\'' || c == '"')) { inStr = true; strChar = c; }
-            else if (inStr && c == strChar)         { inStr = false; }
-            if (!inStr) {
-                if (c == '(' || c == '[' || c == '{') depth++;
-                else if (c == ')' || c == ']' || c == '}') depth--;
-                else if (depth == 0 && expr.substring(i).startsWith(op)) return i;
+    // -- While loop --------------------------------------------------------
+    private void handleWhile(String[] lines, int[] ptr, Scope scope,
+                              int baseIndent, String stmt, int lineIdx) {
+        String cond = extractCond(stmt, "while");
+        String[] body = collectBlock(lines, lineIdx, baseIndent);
+        ptr[0] = skipBlock(lines, lineIdx, baseIndent);
+
+        int bodyIndent = baseIndent + 4;
+        for (int k = 0; k < body.length; k++) {
+            String t = body[k].trim();
+            if (t.length() > 0) { bodyIndent = getIndent(body[k]); break; }
+        }
+
+        int steps = 0;
+        while (running) {
+            if (++steps > stepLimit) { listener.onError("RuntimeError: infinite loop guard"); break; }
+            if (!evalExpr(cond, scope).isTruthy()) break;
+            int[] bp = {0};
+            try {
+                executeBlock(body, bp, new Scope(scope), bodyIndent);
+            } catch (BreakSignal e) {
+                break;
+            } catch (ContinueSignal e) {
+                continue;
+            }
+        }
+    }
+
+    // -- def ---------------------------------------------------------------
+    private void handleDef(String[] lines, Scope scope,
+                            int baseIndent, String stmt, int lineIdx) {
+        // def name(params):
+        int lp = stmt.indexOf('(');
+        int rp = stmt.lastIndexOf(')');
+        if (lp < 0 || rp < 0) { listener.onError("SyntaxError: invalid def"); return; }
+        String name = stmt.substring(4, lp).trim();
+        String paramStr = stmt.substring(lp+1, rp).trim();
+        String[] body = collectBlock(lines, lineIdx, baseIndent);
+
+        PyValue func = new PyValue();
+        func.type = T_FUNC;
+        func.funcClosure = scope;
+        func.funcLines = body;
+        func.funcDefaults = new Hashtable();
+
+        // parse params
+        Vector params = new Vector();
+        if (paramStr.length() > 0) {
+            String[] parts = splitByComma(paramStr);
+            for (int i = 0; i < parts.length; i++) {
+                String p = parts[i].trim();
+                if (p.startsWith("*") || p.startsWith("**")) continue; // skip *args
+                int eq = p.indexOf('=');
+                if (eq >= 0) {
+                    String pname = p.substring(0, eq).trim();
+                    String pdef  = p.substring(eq+1).trim();
+                    params.addElement(pname);
+                    func.funcDefaults.put(pname, pdef);
+                } else {
+                    params.addElement(p);
+                }
+            }
+        }
+        func.funcParams = new String[params.size()];
+        for (int i = 0; i < func.funcParams.length; i++) func.funcParams[i] = (String)params.elementAt(i);
+
+        scope.set(name, func);
+    }
+
+    // -- class -------------------------------------------------------------
+    private void handleClass(String[] lines, Scope scope,
+                              int baseIndent, String stmt, int lineIdx) {
+        // class Name: or class Name(Parent):
+        String nameAndParent = stmt.substring(6).trim();
+        if (nameAndParent.endsWith(":")) nameAndParent = nameAndParent.substring(0, nameAndParent.length()-1).trim();
+        String cname = nameAndParent, parent = null;
+        int lp = nameAndParent.indexOf('(');
+        if (lp >= 0) {
+            cname  = nameAndParent.substring(0, lp).trim();
+            parent = nameAndParent.substring(lp+1, nameAndParent.length()-1).trim();
+        }
+
+        String[] body = collectBlock(lines, lineIdx, baseIndent);
+        PyValue cls = new PyValue();
+        cls.type       = T_CLASS;
+        cls.className  = cname;
+        cls.parentClass = parent;
+        cls.classLines = body;
+        scope.set(cname, cls);
+    }
+
+    // -- try/except/finally ------------------------------------------------
+    private void handleTry(String[] lines, int[] ptr, Scope scope,
+                            int baseIndent, int tryIdx) {
+        String[] tryBody = collectBlock(lines, tryIdx, baseIndent);
+        ptr[0] = skipBlock(lines, tryIdx, baseIndent);
+
+        // look for except / else / finally at same indent
+        String excVar = null;
+        String[] excBody = null;
+        String[] finallyBody = null;
+
+        while (ptr[0] < lines.length) {
+            String raw = lines[ptr[0]];
+            String s = stripComment(raw).trim();
+            if (s.length() == 0) { ptr[0]++; continue; }
+            int ind = getIndent(raw);
+            if (ind != baseIndent) break;
+            if (s.startsWith("except")) {
+                int ei = ptr[0];
+                ptr[0]++;
+                // parse "except Exception as e:" or "except:"
+                if (s.indexOf(" as ") >= 0) {
+                    int asIdx = s.indexOf(" as ");
+                    excVar = s.substring(asIdx + 4).trim();
+                    if (excVar.endsWith(":")) excVar = excVar.substring(0, excVar.length()-1).trim();
+                }
+                excBody = collectBlock(lines, ei, baseIndent);
+                ptr[0] = skipBlock(lines, ei, baseIndent);
+            } else if (s.startsWith("else:")) {
+                int ei = ptr[0]; ptr[0]++;
+                ptr[0] = skipBlock(lines, ei, baseIndent);
+            } else if (s.startsWith("finally:")) {
+                int fi = ptr[0]; ptr[0]++;
+                finallyBody = collectBlock(lines, fi, baseIndent);
+                ptr[0] = skipBlock(lines, fi, baseIndent);
+                break;
+            } else {
+                break;
+            }
+        }
+
+        int bodyIndent = baseIndent + 4;
+        for (int k = 0; k < tryBody.length; k++) {
+            String t = tryBody[k].trim();
+            if (t.length() > 0) { bodyIndent = getIndent(tryBody[k]); break; }
+        }
+
+        boolean caught = false;
+        try {
+            int[] bp = {0};
+            executeBlock(tryBody, bp, new Scope(scope), bodyIndent);
+        } catch (ReturnSignal e) {
+            throw e;
+        } catch (BreakSignal e) {
+            throw e;
+        } catch (ContinueSignal e) {
+            throw e;
+        } catch (RuntimeException e) {
+            caught = true;
+            if (excBody != null) {
+                Scope excScope = new Scope(scope);
+                if (excVar != null) excScope.set(excVar, PyValue.ofStr(e.getMessage() != null ? e.getMessage() : "Exception"));
+                int[] bp = {0};
+                int ei = baseIndent + 4;
+                for (int k = 0; k < excBody.length; k++) {
+                    String t = excBody[k].trim();
+                    if (t.length() > 0) { ei = getIndent(excBody[k]); break; }
+                }
+                executeBlock(excBody, bp, excScope, ei);
+            }
+        } finally {
+            if (finallyBody != null) {
+                int[] bp = {0};
+                int fi = baseIndent + 4;
+                for (int k = 0; k < finallyBody.length; k++) {
+                    String t = finallyBody[k].trim();
+                    if (t.length() > 0) { fi = getIndent(finallyBody[k]); break; }
+                }
+                executeBlock(finallyBody, bp, new Scope(scope), fi);
+            }
+        }
+    }
+
+    // -- with --------------------------------------------------------------
+    private void handleWith(String[] lines, int[] ptr, Scope scope,
+                             int baseIndent, String stmt, int lineIdx) {
+        // basic: just execute the body
+        String[] body = collectBlock(lines, lineIdx, baseIndent);
+        ptr[0] = skipBlock(lines, lineIdx, baseIndent);
+        int bi = baseIndent + 4;
+        for (int k = 0; k < body.length; k++) {
+            String t = body[k].trim();
+            if (t.length() > 0) { bi = getIndent(body[k]); break; }
+        }
+        int[] bp = {0};
+        executeBlock(body, bp, new Scope(scope), bi);
+    }
+
+    // -- Assignment --------------------------------------------------------
+    private boolean handleAssignment(String stmt, Scope scope) {
+        // detect augmented: +=, -=, *=, /=, //=, %=, **=
+        String[] augOps = {"**=", "//=", "+=", "-=", "*=", "/=", "%="};
+        for (int oi = 0; oi < augOps.length; oi++) {
+            String op = augOps[oi];
+            int idx = stmt.indexOf(op);
+            if (idx > 0) {
+                String lhs = stmt.substring(0, idx).trim();
+                String rhs = stmt.substring(idx + op.length()).trim();
+                PyValue cur = evalExpr(lhs, scope);
+                PyValue rv  = evalExpr(rhs, scope);
+                PyValue res = augOp(cur, op, rv);
+                assignTo(lhs, res, scope);
+                return true;
+            }
+        }
+
+        // plain assignment - find = not inside brackets/strings
+        int eqIdx = findAssignEq(stmt);
+        if (eqIdx < 0) return false;
+
+        String lhs = stmt.substring(0, eqIdx).trim();
+        String rhs = stmt.substring(eqIdx+1).trim();
+
+        // tuple unpacking: a, b = expr  or  a, b = x, y
+        if (lhs.indexOf(',') >= 0) {
+            PyValue rv = evalExpr(rhs, scope);
+            String[] names = splitStr(lhs, ",");
+            Vector items;
+            if (rv.type == T_LIST) {
+                items = rv.listVal;
+            } else {
+                items = new Vector();
+                items.addElement(rv);
+            }
+            for (int i = 0; i < names.length; i++) {
+                String n = names[i].trim();
+                if (n.length() == 0) continue;
+                PyValue val = (i < items.size()) ? (PyValue)items.elementAt(i) : PyValue.none();
+                scope.set(n, val);
+            }
+            return true;
+        }
+
+        PyValue rv = evalExpr(rhs, scope);
+        assignTo(lhs, rv, scope);
+        return true;
+    }
+
+    private int findAssignEq(String stmt) {
+        int depth = 0;
+        boolean inStr = false; char strChar = 0;
+        for (int i = 0; i < stmt.length(); i++) {
+            char c = stmt.charAt(i);
+            if (inStr) {
+                if (c == '\\') { i++; continue; }
+                if (c == strChar) inStr = false;
+                continue;
+            }
+            if (c == '\'' || c == '"') { inStr = true; strChar = c; continue; }
+            if (c == '(' || c == '[' || c == '{') { depth++; continue; }
+            if (c == ')' || c == ']' || c == '}') { depth--; continue; }
+            if (depth == 0 && c == '=' && i+1 < stmt.length() && stmt.charAt(i+1) != '=') {
+                // make sure not !=, <=, >=
+                if (i > 0) {
+                    char prev = stmt.charAt(i-1);
+                    if (prev == '!' || prev == '<' || prev == '>' || prev == '=' || prev == '+' ||
+                        prev == '-' || prev == '*' || prev == '/' || prev == '%') continue;
+                }
+                return i;
             }
         }
         return -1;
     }
 
-    // ── Function calls ─────────────────────────────────────────────────────
-    private Object tryFunctionCall(String expr, Hashtable scope)
-            throws PythonException {
-        int    paren    = expr.indexOf('(');
-        if (paren < 0) return null;
-        String funcName = expr.substring(0, paren).trim();
-        String argsStr  = expr.substring(paren + 1, expr.length() - 1).trim();
-
-        String[] argParts = argsStr.length() > 0
-            ? splitComma(argsStr) : new String[0];
-        Object[] args = new Object[argParts.length];
-        for (int i = 0; i < argParts.length; i++)
-            args[i] = evalExpr(argParts[i].trim(), scope);
-
-        // ── Built-ins ──────────────────────────────────────────────────────
-        if (funcName.equals("print")) {
-            StringBuffer sb = new StringBuffer();
-            for (int i = 0; i < args.length; i++) {
-                if (i > 0) sb.append(" ");
-                sb.append(objToString(args[i]));
+    private void assignTo(String lhs, PyValue val, Scope scope) {
+        // subscript: obj[key] = val
+        int lb = lhs.lastIndexOf('[');
+        if (lb >= 0 && lhs.endsWith("]")) {
+            String objExpr = lhs.substring(0, lb).trim();
+            String keyExpr = lhs.substring(lb+1, lhs.length()-1).trim();
+            PyValue obj = evalExpr(objExpr, scope);
+            PyValue key = evalExpr(keyExpr, scope);
+            if (obj.type == T_LIST) {
+                int idx = (int) toInt(key);
+                if (idx < 0) idx += obj.listVal.size();
+                if (idx >= 0 && idx < obj.listVal.size()) obj.listVal.setElementAt(val, idx);
+            } else if (obj.type == T_DICT) {
+                obj.dictVal.put(key.repr(), val);
             }
-            output.append(sb.toString()).append("\n");
-            return "None";
+            return;
         }
-        if (funcName.equals("range"))   return builtinRange(args);
-        if (funcName.equals("len"))     return new Integer(builtinLen(args));
-        if (funcName.equals("int"))     return builtinInt(args);
-        if (funcName.equals("float"))   return builtinFloat(args);
-        if (funcName.equals("str"))     return objToString(args.length > 0 ? args[0] : "");
-        if (funcName.equals("abs"))     return builtinAbs(args);
-        if (funcName.equals("max"))     return builtinMaxMin(args, true);
-        if (funcName.equals("min"))     return builtinMaxMin(args, false);
-        if (funcName.equals("sum"))     return builtinSum(args);
-        if (funcName.equals("type"))    return builtinType(args);
-        if (funcName.equals("list"))    return builtinList(args);
-        if (funcName.equals("tuple"))   return builtinList(args);
-        if (funcName.equals("bool"))    return isTruthy(args.length > 0 ? args[0] : null) ? Boolean.TRUE : Boolean.FALSE;
-        if (funcName.equals("repr"))    return "'" + objToString(args.length > 0 ? args[0] : "") + "'";
-        if (funcName.equals("sorted"))  return builtinSorted(args);
-        if (funcName.equals("reversed"))return builtinReversed(args);
-        if (funcName.equals("enumerate")) return builtinEnumerate(args);
-        if (funcName.equals("zip"))     return builtinZip(args);
-        if (funcName.equals("input") || funcName.equals("raw_input")) return "";
-        if (funcName.equals("map") || funcName.equals("filter")) return "None";
-        if (funcName.equals("hasattr")) return Boolean.FALSE;
-        if (funcName.equals("isinstance")) return Boolean.FALSE;
+        // attribute: obj.attr = val
+        int dot = lhs.lastIndexOf('.');
+        if (dot > 0) {
+            String objExpr = lhs.substring(0, dot).trim();
+            String attr    = lhs.substring(dot+1).trim();
+            PyValue obj = evalExpr(objExpr, scope);
+            if (obj.type == T_OBJ) {
+                if (obj.objAttrs == null) obj.objAttrs = new Hashtable();
+                obj.objAttrs.put(attr, val);
+            }
+            return;
+        }
+        scope.set(lhs, val);
+    }
 
-        // ── JSR-75 file builtins ───────────────────────────────────────────
-        if (funcName.equals("file_write")) {
-            if (fileManager == null) { output.append("Error: no FileManager\n"); return "None"; }
-            String name    = args.length > 0 ? objToString(args[0]) : "script.py";
-            String content = args.length > 1 ? objToString(args[1]) : "";
-            String result  = fileManager.writeFile(name, content);
-            output.append(result).append("\n");
-            return "None";
+    private PyValue augOp(PyValue cur, String op, PyValue rv) {
+        if (op.equals("+=")) {
+            if (cur.type == T_STR)  return PyValue.ofStr(cur.sVal + rv.repr());
+            if (cur.type == T_LIST) { cur.listVal.addElement(rv); return cur; }
+            return arith(cur, rv, "+");
         }
-        if (funcName.equals("file_read")) {
-            if (fileManager == null) return "// no FileManager";
-            String name = args.length > 0 ? objToString(args[0]) : "";
-            return fileManager.readFile(name);
+        if (op.equals("-="))  return arith(cur, rv, "-");
+        if (op.equals("*="))  return arith(cur, rv, "*");
+        if (op.equals("/="))  return arith(cur, rv, "/");
+        if (op.equals("//=")) return arith(cur, rv, "//");
+        if (op.equals("%="))  return arith(cur, rv, "%");
+        if (op.equals("**=")) return arith(cur, rv, "**");
+        return cur;
+    }
+
+    // -- Skip block --------------------------------------------------------
+    private int skipBlock(String[] lines, int headerIdx, int headerIndent) {
+        int i = headerIdx + 1;
+        while (i < lines.length) {
+            String raw = lines[i];
+            String s = stripComment(raw).trim();
+            if (s.length() == 0) { i++; continue; }
+            int ind = getIndent(raw);
+            if (ind <= headerIndent) return i;
+            i++;
         }
-        if (funcName.equals("file_list")) {
-            if (fileManager == null) return new Vector();
-            String[] files = fileManager.listPyFiles();
-            Vector v = new Vector();
-            for (int i = 0; i < files.length; i++) v.addElement(files[i]);
-            return v;
-        }
-        if (funcName.equals("file_exists")) {
-            if (fileManager == null) return Boolean.FALSE;
-            String name = args.length > 0 ? objToString(args[0]) : "";
-            return fileManager.fileExists(name) ? Boolean.TRUE : Boolean.FALSE;
-        }
-        if (funcName.equals("file_delete")) {
-            if (fileManager == null) { output.append("Error: no FileManager\n"); return "None"; }
-            String name   = args.length > 0 ? objToString(args[0]) : "";
-            String result = fileManager.deleteFile(name);
-            output.append(result).append("\n");
-            return "None";
-        }
-        if (funcName.equals("file_append")) {
-            if (fileManager == null) { output.append("Error: no FileManager\n"); return "None"; }
-            String name   = args.length > 0 ? objToString(args[0]) : "log.txt";
-            String line   = args.length > 1 ? objToString(args[1]) : "";
-            String result = fileManager.appendToFile(name, line);
-            output.append(result).append("\n");
-            return "None";
-        }
-        if (funcName.equals("storage_info")) {
-            if (fileManager == null) { output.append("JSR-75 not available\n"); return "None"; }
-            output.append(fileManager.getStorageInfo()).append("\n");
-            return "None";
+        return i;
+    }
+
+    // ----------------------------------------------------------------------
+    // -- Expression Evaluator ----------------------------------------------
+    // ----------------------------------------------------------------------
+
+    PyValue evalExpr(String expr, Scope scope) {
+        expr = expr.trim();
+        if (expr.length() == 0) return PyValue.none();
+
+        // ternary: X if COND else Y
+        int ifIdx = findKeywordOutside(expr, " if ");
+        int elseIdx = (ifIdx >= 0) ? findKeywordOutside(expr.substring(ifIdx+4), " else ") : -1;
+        if (ifIdx > 0 && elseIdx >= 0) {
+            String trueExpr  = expr.substring(0, ifIdx).trim();
+            String rest      = expr.substring(ifIdx + 4);
+            int ei = findKeywordOutside(rest, " else ");
+            String condExpr  = rest.substring(0, ei).trim();
+            String falseExpr = rest.substring(ei + 6).trim();
+            return evalExpr(evalExpr(condExpr, scope).isTruthy() ? trueExpr : falseExpr, scope);
         }
 
-        // ── Math module ────────────────────────────────────────────────────
-        if (mathImported) {
-            if (funcName.equals("math.sqrt") || funcName.equals("sqrt"))
-                return new Double(Math.sqrt(toDouble(args[0])));
-            if (funcName.equals("math.pow") || funcName.equals("pow"))
-                return new Double(mathPow(toDouble(args[0]), toDouble(args[1])));
-            if (funcName.equals("math.floor") || funcName.equals("floor"))
-                return new Integer((int) Math.floor(toDouble(args[0])));
-            if (funcName.equals("math.ceil") || funcName.equals("ceil"))
-                return new Integer((int) Math.ceil(toDouble(args[0])));
-            if (funcName.equals("math.fabs") || funcName.equals("fabs"))
-                return new Double(Math.abs(toDouble(args[0])));
-            if (funcName.equals("math.log") || funcName.equals("log"))
-                return new Double(mathLog(toDouble(args[0])));
-            if (funcName.equals("math.sin") || funcName.equals("sin"))
-                return new Double(Math.sin(toDouble(args[0])));
-            if (funcName.equals("math.cos") || funcName.equals("cos"))
-                return new Double(Math.cos(toDouble(args[0])));
+        // or
+        int orIdx = findBinaryOp(expr, " or ");
+        if (orIdx >= 0) {
+            PyValue l = evalExpr(expr.substring(0, orIdx), scope);
+            if (l.isTruthy()) return l;
+            return evalExpr(expr.substring(orIdx + 4), scope);
         }
 
-        // ── User functions ─────────────────────────────────────────────────
-        if (functions.containsKey(funcName))
-            return callUserFunction(funcName, args, scope);
+        // and
+        int andIdx = findBinaryOp(expr, " and ");
+        if (andIdx >= 0) {
+            PyValue l = evalExpr(expr.substring(0, andIdx), scope);
+            if (!l.isTruthy()) return l;
+            return evalExpr(expr.substring(andIdx + 5), scope);
+        }
 
+        // not
+        if (expr.startsWith("not ")) {
+            return PyValue.ofBool(!evalExpr(expr.substring(4), scope).isTruthy());
+        }
+
+        // comparison: ==, !=, <=, >=, <, >, in, not in, is, is not
+        PyValue cmp = tryComparison(expr, scope);
+        if (cmp != null) return cmp;
+
+        // bitwise | & ^ ~ << >>
+        // (kept simple - handled via arithmetic precedence below)
+
+        // list comprehension [expr for var in iter (if cond)]
+        if (expr.startsWith("[") && expr.indexOf(" for ") >= 0 && expr.indexOf(" in ") >= 0) {
+            return evalListComp(expr, scope);
+        }
+
+        // + - (lowest arithmetic)
+        PyValue add = tryAddSub(expr, scope);
+        if (add != null) return add;
+
+        // * / // % ** (higher arithmetic)
+        PyValue mul = tryMulDiv(expr, scope);
+        if (mul != null) return mul;
+
+        // unary minus
+        if (expr.startsWith("-") && expr.length() > 1) {
+            PyValue v = evalExpr(expr.substring(1), scope);
+            if (v.type == T_INT)   return PyValue.ofInt(-v.iVal);
+            if (v.type == T_FLOAT) return PyValue.ofFloat(-v.dVal);
+        }
+
+        // unary plus
+        if (expr.startsWith("+") && expr.length() > 1) {
+            return evalExpr(expr.substring(1), scope);
+        }
+
+        // atom
+        return evalAtom(expr, scope);
+    }
+
+    // Find operator not inside parens/brackets/strings
+    private int findBinaryOp(String expr, String op) {
+        int depth = 0; boolean inStr = false; char sc = 0;
+        for (int i = 0; i <= expr.length() - op.length(); i++) {
+            char c = expr.charAt(i);
+            if (inStr) {
+                if (c == '\\') { i++; continue; }
+                if (c == sc) inStr = false;
+                continue;
+            }
+            if (c == '\'' || c == '"') { inStr = true; sc = c; continue; }
+            if (c == '(' || c == '[' || c == '{') { depth++; continue; }
+            if (c == ')' || c == ']' || c == '}') { depth--; continue; }
+            if (depth == 0 && expr.substring(i).startsWith(op)) return i;
+        }
+        return -1;
+    }
+
+    private int findKeywordOutside(String expr, String kw) {
+        return findBinaryOp(expr, kw);
+    }
+
+    private PyValue tryComparison(String expr, Scope scope) {
+        String[] ops = {" not in ", " is not ", "==", "!=", "<=", ">=", " in ", " is ", "<", ">"};
+        for (int oi = 0; oi < ops.length; oi++) {
+            String op = ops[oi];
+            int idx = findBinaryOp(expr, op);
+            if (idx < 0) continue;
+            String lhs = expr.substring(0, idx).trim();
+            String rhs = expr.substring(idx + op.length()).trim();
+            PyValue l = evalExpr(lhs, scope);
+            PyValue r = evalExpr(rhs, scope);
+            return PyValue.ofBool(compare(l, r, op.trim()));
+        }
         return null;
     }
 
-    private Object callUserFunction(String name, Object[] args,
-                                    Hashtable parentScope)
-            throws PythonException {
-        Vector    funcData = (Vector) functions.get(name);
-        String    params   = (String) funcData.elementAt(0);
-        Hashtable local    = new Hashtable();
-
-        java.util.Enumeration keys = globalScope.keys();
-        while (keys.hasMoreElements()) {
-            Object k = keys.nextElement();
-            local.put(k, globalScope.get(k));
+    private boolean compare(PyValue l, PyValue r, String op) {
+        if (op.equals("==")) return pyEquals(l, r);
+        if (op.equals("!=")) return !pyEquals(l, r);
+        if (op.equals("is")) return l == r || pyEquals(l, r);
+        if (op.equals("is not")) return !(l == r || pyEquals(l, r));
+        if (op.equals("in")) {
+            if (r.type == T_STR && l.type == T_STR) return r.sVal.indexOf(l.sVal) >= 0;
+            if (r.type == T_LIST) { for (int i = 0; i < r.listVal.size(); i++) if (pyEquals(l,(PyValue)r.listVal.elementAt(i))) return true; return false; }
+            if (r.type == T_DICT) return r.dictVal.containsKey(l.repr());
+            return false;
         }
-
-        String[] paramNames = params.length() > 0
-            ? splitComma(params) : new String[0];
-        for (int i = 0; i < paramNames.length && i < args.length; i++) {
-            String pn = paramNames[i].trim();
-            if (pn.indexOf("=") >= 0) pn = pn.substring(0, pn.indexOf('=')).trim();
-            local.put(pn, args[i]);
+        if (op.equals("not in")) return !compare(l, r, "in");
+        // numeric comparisons
+        double lv = toDouble(l), rv = toDouble(r);
+        if (l.type == T_STR && r.type == T_STR) {
+            int c = l.sVal.compareTo(r.sVal);
+            if (op.equals("<")) return c < 0;
+            if (op.equals(">")) return c > 0;
+            if (op.equals("<=")) return c <= 0;
+            if (op.equals(">=")) return c >= 0;
         }
-
-        String[] bodyLines = new String[funcData.size() - 1];
-        for (int i = 0; i < bodyLines.length; i++) {
-            String ln = (String) funcData.elementAt(i + 1);
-            bodyLines[i] = ln.startsWith("    ") ? ln.substring(4)
-                         : ln.startsWith("\t")   ? ln.substring(1)
-                         : ln;
-        }
-
-        boolean sr = returnFlag; Object sv = returnValue; boolean si = inFunction;
-        returnFlag = false; returnValue = null; inFunction = true;
-        executeBlock(bodyLines, 0, bodyLines.length, local);
-        Object result = returnValue;
-        returnFlag = sr; returnValue = sv; inFunction = si;
-        return result != null ? result : "None";
-    }
-
-    // ── Method calls ───────────────────────────────────────────────────────
-    private Object tryMethodCall(String expr, Hashtable scope)
-            throws PythonException {
-        int parenIdx = expr.indexOf('(');
-        if (parenIdx < 0) {
-            int dot = expr.lastIndexOf('.');
-            if (dot < 0) return null;
-            String objStr = expr.substring(0, dot).trim();
-            String attr   = expr.substring(dot + 1).trim();
-            if (mathImported && objStr.equals("math")) {
-                if (attr.equals("pi")) return new Double(Math.PI);
-                if (attr.equals("e"))  return new Double(Math.E);
-            }
-            return null;
-        }
-        String beforeParen = expr.substring(0, parenIdx);
-        int    dotIdx      = beforeParen.lastIndexOf('.');
-        if (dotIdx < 0) return null;
-
-        String objStr  = beforeParen.substring(0, dotIdx).trim();
-        String method  = beforeParen.substring(dotIdx + 1).trim();
-        String argsStr = expr.substring(parenIdx + 1, expr.length() - 1).trim();
-        Object obj     = evalExpr(objStr, scope);
-
-        String[] ap = argsStr.length() > 0 ? splitComma(argsStr) : new String[0];
-        Object[] args = new Object[ap.length];
-        for (int i = 0; i < ap.length; i++) args[i] = evalExpr(ap[i].trim(), scope);
-
-        if (obj instanceof String)  return stringMethod((String) obj, method, args, scope);
-        if (obj instanceof Vector)  return listMethod((Vector) obj, method, args, objStr, scope);
-        if (objStr.equals("math") && mathImported) return mathMethod(method, args);
-        return null;
-    }
-
-    private Object stringMethod(String s, String m, Object[] args,
-                                Hashtable scope) throws PythonException {
-        if (m.equals("upper"))   return s.toUpperCase();
-        if (m.equals("lower"))   return s.toLowerCase();
-        if (m.equals("strip"))   return s.trim();
-        if (m.equals("lstrip"))  return lstrip(s);
-        if (m.equals("rstrip"))  return rstrip(s);
-        if (m.equals("split")) {
-            String sep = args.length > 0 ? objToString(args[0]) : " ";
-            return splitString(s, sep);
-        }
-        if (m.equals("join") && args.length > 0 && args[0] instanceof Vector)
-            return joinVector((Vector) args[0], s);
-        if (m.equals("replace") && args.length >= 2)
-            return replaceAll(s, objToString(args[0]), objToString(args[1]));
-        if (m.equals("find") && args.length >= 1)
-            return new Integer(s.indexOf(objToString(args[0])));
-        if (m.equals("startswith") && args.length >= 1)
-            return s.startsWith(objToString(args[0])) ? Boolean.TRUE : Boolean.FALSE;
-        if (m.equals("endswith") && args.length >= 1)
-            return s.endsWith(objToString(args[0])) ? Boolean.TRUE : Boolean.FALSE;
-        if (m.equals("count") && args.length >= 1)
-            return new Integer(countOccurrences(s, objToString(args[0])));
-        if (m.equals("index") && args.length >= 1) {
-            int idx = s.indexOf(objToString(args[0]));
-            if (idx < 0) throw new PythonException("ValueError: substring not found");
-            return new Integer(idx);
-        }
-        if (m.equals("isdigit")) return isDigits(s) ? Boolean.TRUE : Boolean.FALSE;
-        if (m.equals("isalpha")) return isAlpha(s)  ? Boolean.TRUE : Boolean.FALSE;
-        if (m.equals("isspace")) return s.trim().length() == 0 ? Boolean.TRUE : Boolean.FALSE;
-        if (m.equals("format"))  return s;
-        if (m.equals("encode"))  return s;
-        return s;
-    }
-
-    private Object listMethod(Vector v, String m, Object[] args,
-                              String varName, Hashtable scope)
-            throws PythonException {
-        if (m.equals("append") && args.length >= 1) {
-            v.addElement(args[0]);
-            scope.put(varName, v); globalScope.put(varName, v); return "None";
-        }
-        if (m.equals("pop")) {
-            if (v.size() == 0) throw new PythonException("IndexError: pop from empty list");
-            int idx = args.length > 0 ? ((Integer)builtinInt(args)).intValue() : v.size()-1;
-            Object removed = v.elementAt(idx); v.removeElementAt(idx); return removed;
-        }
-        if (m.equals("remove") && args.length >= 1) {
-            for (int i = 0; i < v.size(); i++) {
-                if (equals(v.elementAt(i), args[0])) { v.removeElementAt(i); break; }
-            }
-            return "None";
-        }
-        if (m.equals("insert") && args.length >= 2) {
-            int idx = ((Integer)builtinInt(new Object[]{args[0]})).intValue();
-            v.insertElementAt(args[1], Math.min(idx, v.size())); return "None";
-        }
-        if (m.equals("extend") && args.length >= 1) {
-            if (args[0] instanceof Vector) {
-                Vector src = (Vector) args[0];
-                for (int i = 0; i < src.size(); i++) v.addElement(src.elementAt(i));
-            }
-            return "None";
-        }
-        if (m.equals("sort"))    { sortVector(v);    return "None"; }
-        if (m.equals("reverse")) { reverseVector(v); return "None"; }
-        if (m.equals("copy")) {
-            Vector copy = new Vector();
-            for (int i = 0; i < v.size(); i++) copy.addElement(v.elementAt(i));
-            return copy;
-        }
-        if (m.equals("index") && args.length >= 1) {
-            for (int i = 0; i < v.size(); i++) {
-                if (equals(v.elementAt(i), args[0])) return new Integer(i);
-            }
-            throw new PythonException("ValueError: not in list");
-        }
-        if (m.equals("count") && args.length >= 1) {
-            int c = 0;
-            for (int i = 0; i < v.size(); i++) if (equals(v.elementAt(i), args[0])) c++;
-            return new Integer(c);
-        }
-        if (m.equals("len")) return new Integer(v.size());
-        return "None";
-    }
-
-    private Object mathMethod(String m, Object[] args) throws PythonException {
-        double a = args.length > 0 ? toDouble(args[0]) : 0;
-        if (m.equals("sqrt"))  return new Double(Math.sqrt(a));
-        if (m.equals("floor")) return new Integer((int) Math.floor(a));
-        if (m.equals("ceil"))  return new Integer((int) Math.ceil(a));
-        if (m.equals("fabs") || m.equals("abs")) return new Double(Math.abs(a));
-        if (m.equals("pow"))   return new Double(mathPow(a, toDouble(args[1])));
-        if (m.equals("log"))   return new Double(mathLog(a));
-        if (m.equals("sin"))   return new Double(Math.sin(a));
-        if (m.equals("cos"))   return new Double(Math.cos(a));
-        if (m.equals("tan"))   return new Double(Math.tan(a));
-        return "None";
-    }
-
-    // ── Subscript / slice ──────────────────────────────────────────────────
-    private Object evalSubscript(String expr, Hashtable scope)
-            throws PythonException {
-        int    b      = expr.indexOf('[');
-        String objStr = expr.substring(0, b).trim();
-        String idxStr = expr.substring(b + 1, expr.length() - 1).trim();
-        Object obj    = evalExpr(objStr, scope);
-
-        if (idxStr.indexOf(":") >= 0) return evalSlice(obj, idxStr, scope);
-
-        Object idxObj = evalExpr(idxStr, scope);
-        int    idx    = toInt(idxObj);
-
-        if (obj instanceof String) {
-            String s = (String) obj;
-            if (idx < 0) idx = s.length() + idx;
-            if (idx < 0 || idx >= s.length())
-                throw new PythonException("IndexError: string index out of range");
-            return String.valueOf(s.charAt(idx));
-        }
-        if (obj instanceof Vector) {
-            Vector v = (Vector) obj;
-            if (idx < 0) idx = v.size() + idx;
-            if (idx < 0 || idx >= v.size())
-                throw new PythonException("IndexError: list index out of range");
-            return v.elementAt(idx);
-        }
-        if (obj instanceof Hashtable)
-            return ((Hashtable) obj).get(objToString(idxObj));
-        throw new PythonException("TypeError: not subscriptable");
-    }
-
-    private Object evalSlice(Object obj, String sliceStr, Hashtable scope)
-            throws PythonException {
-        int colon = sliceStr.indexOf(':');
-        String p0 = sliceStr.substring(0, colon).trim();
-        String p1 = sliceStr.substring(colon + 1).trim();
-
-        if (obj instanceof String) {
-            String s = (String) obj; int len = s.length();
-            int a = p0.length() == 0 ? 0   : toInt(evalExpr(p0, scope));
-            int b = p1.length() == 0 ? len : toInt(evalExpr(p1, scope));
-            if (a < 0) a = len + a; if (b < 0) b = len + b;
-            a = Math.max(0, Math.min(a, len));
-            b = Math.max(0, Math.min(b, len));
-            return a <= b ? s.substring(a, b) : "";
-        }
-        if (obj instanceof Vector) {
-            Vector v = (Vector) obj; int len = v.size();
-            int a = p0.length() == 0 ? 0   : toInt(evalExpr(p0, scope));
-            int b = p1.length() == 0 ? len : toInt(evalExpr(p1, scope));
-            if (a < 0) a = len + a; if (b < 0) b = len + b;
-            a = Math.max(0, Math.min(a, len));
-            b = Math.max(0, Math.min(b, len));
-            Vector res = new Vector();
-            for (int i = a; i < b; i++) res.addElement(v.elementAt(i));
-            return res;
-        }
-        return "None";
-    }
-
-    // ── Bool evaluation ────────────────────────────────────────────────────
-    private boolean evalBool(String expr, Hashtable scope) throws PythonException {
-        return isTruthy(evalExpr(expr, scope));
-    }
-
-    private boolean isTruthy(Object val) {
-        if (val == null)            return false;
-        if (val instanceof Boolean) return ((Boolean) val).booleanValue();
-        if (val.equals("None"))     return false;
-        if (val.equals("False"))    return false;
-        if (val instanceof Integer) return ((Integer) val).intValue() != 0;
-        if (val instanceof Double)  return ((Double) val).doubleValue() != 0;
-        if (val instanceof String)  return ((String) val).length() > 0;
-        if (val instanceof Vector)  return ((Vector) val).size() > 0;
-        return true;
-    }
-
-    // ── Built-in functions ─────────────────────────────────────────────────
-    private Vector builtinRange(Object[] args) throws PythonException {
-        int start = 0, stop = 0, step = 1;
-        if (args.length == 1)      stop  = toInt(args[0]);
-        else if (args.length >= 2) { start = toInt(args[0]); stop = toInt(args[1]); }
-        if (args.length == 3) step = toInt(args[2]);
-        if (step == 0) throw new PythonException("range() step = 0");
-        Vector v = new Vector();
-        if (step > 0) for (int i = start; i < stop; i += step) v.addElement(new Integer(i));
-        else          for (int i = start; i > stop; i += step) v.addElement(new Integer(i));
-        return v;
-    }
-
-    private int builtinLen(Object[] args) {
-        if (args.length == 0) return 0;
-        Object o = args[0];
-        if (o instanceof String) return ((String) o).length();
-        if (o instanceof Vector) return ((Vector) o).size();
-        return 0;
-    }
-
-    private Object builtinInt(Object[] args) throws PythonException {
-        if (args.length == 0) return new Integer(0);
-        Object o = args[0];
-        if (o instanceof Integer) return o;
-        if (o instanceof Double)  return new Integer((int)((Double)o).doubleValue());
-        if (o instanceof Boolean) return new Integer(((Boolean)o).booleanValue()?1:0);
-        try { return new Integer(Integer.parseInt(objToString(o).trim())); }
-        catch (NumberFormatException e) {
-            throw new PythonException("ValueError: invalid int: " + o);
-        }
-    }
-
-    private Object builtinFloat(Object[] args) throws PythonException {
-        if (args.length == 0) return new Double(0.0);
-        Object o = args[0];
-        if (o instanceof Double)  return o;
-        if (o instanceof Integer) return new Double(((Integer)o).doubleValue());
-        try { return new Double(Double.parseDouble(objToString(o).trim())); }
-        catch (NumberFormatException e) {
-            throw new PythonException("ValueError: invalid float: " + o);
-        }
-    }
-
-    private Object builtinAbs(Object[] args) {
-        if (args.length == 0) return new Integer(0);
-        Object o = args[0];
-        if (o instanceof Integer) return new Integer(Math.abs(((Integer)o).intValue()));
-        if (o instanceof Double)  return new Double(Math.abs(((Double)o).doubleValue()));
-        return o;
-    }
-
-    private Object builtinMaxMin(Object[] args, boolean isMax) throws PythonException {
-        if (args.length == 0) return new Integer(0);
-        Vector items;
-        if (args.length == 1 && args[0] instanceof Vector) items = (Vector) args[0];
-        else { items = new Vector(); for (int i=0;i<args.length;i++) items.addElement(args[i]); }
-        if (items.size() == 0) throw new PythonException("max/min of empty sequence");
-        Object best = items.elementAt(0);
-        for (int i=1;i<items.size();i++) {
-            int cmp = compare(items.elementAt(i), best);
-            if (isMax ? cmp > 0 : cmp < 0) best = items.elementAt(i);
-        }
-        return best;
-    }
-
-    private Object builtinSum(Object[] args) throws PythonException {
-        if (args.length == 0) return new Integer(0);
-        Object o = args[0];
-        if (!(o instanceof Vector)) return new Integer(0);
-        Vector v = (Vector) o; double sum = 0; boolean allInt = true;
-        for (int i=0;i<v.size();i++) {
-            Object item = v.elementAt(i);
-            if (item instanceof Double) allInt = false;
-            sum += toDouble(item);
-        }
-        return allInt ? (Object)new Integer((int)sum) : new Double(sum);
-    }
-
-    private String builtinType(Object[] args) {
-        if (args.length == 0) return "<type 'NoneType'>";
-        Object o = args[0];
-        if (o instanceof Integer) return "<type 'int'>";
-        if (o instanceof Double)  return "<type 'float'>";
-        if (o instanceof Boolean) return "<type 'bool'>";
-        if (o instanceof Vector)  return "<type 'list'>";
-        if (o instanceof String)  return o.equals("None") ? "<type 'NoneType'>" : "<type 'str'>";
-        return "<type 'object'>";
-    }
-
-    private Object builtinList(Object[] args) {
-        if (args.length == 0) return new Vector();
-        Object o = args[0];
-        if (o instanceof Vector) return o;
-        if (o instanceof String) {
-            Vector v = new Vector();
-            String s = (String)o;
-            for (int i=0;i<s.length();i++) v.addElement(String.valueOf(s.charAt(i)));
-            return v;
-        }
-        Vector v = new Vector(); v.addElement(o); return v;
-    }
-
-    private Object builtinSorted(Object[] args) {
-        if (args.length == 0) return new Vector();
-        Object o = args[0];
-        Vector v = new Vector();
-        if (o instanceof Vector) {
-            Vector src = (Vector)o;
-            for (int i=0;i<src.size();i++) v.addElement(src.elementAt(i));
-        }
-        sortVector(v); return v;
-    }
-
-    private Object builtinReversed(Object[] args) {
-        if (args.length == 0) return new Vector();
-        Object o = args[0];
-        if (o instanceof Vector) {
-            Vector src = (Vector)o; Vector v = new Vector();
-            for (int i=src.size()-1;i>=0;i--) v.addElement(src.elementAt(i));
-            return v;
-        }
-        return new Vector();
-    }
-
-    private Object builtinEnumerate(Object[] args) {
-        if (args.length == 0) return new Vector();
-        Object o = args[0];
-        if (o instanceof Vector) {
-            Vector src = (Vector)o; Vector v = new Vector();
-            for (int i=0;i<src.size();i++) {
-                Vector pair = new Vector();
-                pair.addElement(new Integer(i)); pair.addElement(src.elementAt(i));
-                v.addElement(pair);
-            }
-            return v;
-        }
-        return new Vector();
-    }
-
-    private Object builtinZip(Object[] args) {
-        if (args.length < 2) return new Vector();
-        Vector a = args[0] instanceof Vector ? (Vector)args[0] : new Vector();
-        Vector b = args[1] instanceof Vector ? (Vector)args[1] : new Vector();
-        Vector v = new Vector(); int len = Math.min(a.size(), b.size());
-        for (int i=0;i<len;i++) {
-            Vector pair = new Vector(); pair.addElement(a.elementAt(i)); pair.addElement(b.elementAt(i));
-            v.addElement(pair);
-        }
-        return v;
-    }
-
-    // ── Arithmetic ─────────────────────────────────────────────────────────
-    private Object applyAdd(Object lv, Object rv) throws PythonException {
-        if (lv instanceof String || rv instanceof String)
-            return objToString(lv) + objToString(rv);
-        if (lv instanceof Vector && rv instanceof Vector) {
-            Vector res = new Vector(); Vector la=(Vector)lv; Vector ra=(Vector)rv;
-            for (int i=0;i<la.size();i++) res.addElement(la.elementAt(i));
-            for (int i=0;i<ra.size();i++) res.addElement(ra.elementAt(i));
-            return res;
-        }
-        return applyArith(lv, "+", rv);
-    }
-
-    private Object applyMul(Object lv, Object rv) throws PythonException {
-        if (lv instanceof String && rv instanceof Integer) {
-            String s=(String)lv; int n=((Integer)rv).intValue();
-            StringBuffer sb=new StringBuffer(); for(int i=0;i<n;i++) sb.append(s); return sb.toString();
-        }
-        if (rv instanceof String && lv instanceof Integer) return applyMul(rv, lv);
-        return applyArith(lv, "*", rv);
-    }
-
-    private Object applyArith(Object lv, String op, Object rv)
-            throws PythonException {
-        double l = toDouble(lv), r = toDouble(rv);
-        boolean ai = isIntLike(lv) && isIntLike(rv);
-        double result;
-        if      (op.equals("+"))  result = l + r;
-        else if (op.equals("-"))  result = l - r;
-        else if (op.equals("*"))  result = l * r;
-        else if (op.equals("/"))  { if (r==0) throw new PythonException("ZeroDivisionError"); result = ai?(long)l/(long)r:l/r; }
-        else if (op.equals("//")) { if (r==0) throw new PythonException("ZeroDivisionError"); result = Math.floor(l/r); }
-        else if (op.equals("%"))  { if (r==0) throw new PythonException("ZeroDivisionError"); result = l%r; }
-        else result = l + r;
-        return (ai && result == (long)result) ? (Object)new Integer((int)result) : new Double(result);
-    }
-
-    private Object applyPow(Object lv, Object rv) throws PythonException {
-        double result = mathPow(toDouble(lv), toDouble(rv));
-        return isIntLike(lv) && isIntLike(rv) && result == (long)result
-               ? (Object)new Integer((int)result) : new Double(result);
-    }
-
-    private Object negate(Object v) throws PythonException {
-        if (v instanceof Integer) return new Integer(-((Integer)v).intValue());
-        if (v instanceof Double)  return new Double(-((Double)v).doubleValue());
-        throw new PythonException("TypeError: bad operand for unary -");
-    }
-
-    // ── Comparisons ────────────────────────────────────────────────────────
-    private boolean equals(Object a, Object b) {
-        if (a == null || b == null) return a == b;
-        if (isNumeric(a) && isNumeric(b))
-            return toDoubleSafe(a) == toDoubleSafe(b);
-        if (a instanceof Boolean && b instanceof Boolean) return a.equals(b);
-        return objToString(a).equals(objToString(b));
-    }
-
-    private int compare(Object a, Object b) {
-        if (isNumeric(a) && isNumeric(b)) {
-            double da = toDoubleSafe(a), db = toDoubleSafe(b);
-            return da < db ? -1 : da > db ? 1 : 0;
-        }
-        return objToString(a).compareTo(objToString(b));
-    }
-
-    /** CLDC 1.1 has no java.lang.Number — check numeric types explicitly */
-    private boolean isNumeric(Object o) {
-        return o instanceof Integer || o instanceof Double;
-    }
-
-    private boolean isIn(Object item, Object container) {
-        if (container instanceof Vector) {
-            Vector v = (Vector) container;
-            for (int i=0;i<v.size();i++) if (equals(item, v.elementAt(i))) return true;
-        }
-        if (container instanceof String)
-            return ((String)container).indexOf(objToString(item)) >= 0;
+        if (op.equals("<"))  return lv < rv;
+        if (op.equals(">"))  return lv > rv;
+        if (op.equals("<=")) return lv <= rv;
+        if (op.equals(">=")) return lv >= rv;
         return false;
     }
 
-    // ── String / line helpers ──────────────────────────────────────────────
-    private String[] splitLines(String code) {
-        Vector lines = new Vector(); int start = 0;
-        for (int i=0;i<=code.length();i++) {
-            if (i==code.length() || code.charAt(i)=='\n') {
-                lines.addElement(code.substring(start, i)); start = i+1;
+    private boolean pyEquals(PyValue a, PyValue b) {
+        if (a.type != b.type) {
+            // int/float comparison
+            if ((a.type == T_INT || a.type == T_FLOAT) && (b.type == T_INT || b.type == T_FLOAT))
+                return toDouble(a) == toDouble(b);
+            if (a.type == T_BOOL) return (a.bVal ? 1 : 0) == toDouble(b);
+            if (b.type == T_BOOL) return toDouble(a) == (b.bVal ? 1 : 0);
+            return false;
+        }
+        switch (a.type) {
+            case T_INT:  return a.iVal == b.iVal;
+            case T_FLOAT:return a.dVal == b.dVal;
+            case T_STR:  return a.sVal.equals(b.sVal);
+            case T_BOOL: return a.bVal == b.bVal;
+            case T_NONE: return true;
+            default: return a == b;
+        }
+    }
+
+    private PyValue tryAddSub(String expr, Scope scope) {
+        // scan right-to-left for + or - at depth 0
+        int depth = 0; boolean inStr = false; char sc = 0;
+        for (int i = expr.length()-1; i >= 1; i--) {
+            char c = expr.charAt(i);
+            if (c == ')' || c == ']' || c == '}') depth++;
+            else if (c == '(' || c == '[' || c == '{') depth--;
+            else if (c == '\'' || c == '"') { inStr = !inStr; sc = c; }
+            if (depth == 0 && !inStr) {
+                if ((c == '+' || c == '-') && i > 0) {
+                    char prev = expr.charAt(i-1);
+                    // not after operator chars
+                    if (prev == '*' || prev == '/' || prev == '%' || prev == '^' ||
+                        prev == '(' || prev == ',' || prev == '=' || prev == '+' || prev == '-')
+                        continue;
+                    if (c == '-' && (i == 0)) continue;
+                    String lhs = expr.substring(0, i).trim();
+                    String rhs = expr.substring(i+1).trim();
+                    if (lhs.length() == 0) continue;
+                    PyValue l = evalExpr(lhs, scope);
+                    PyValue r = evalExpr(rhs, scope);
+                    return arith(l, r, String.valueOf(c));
+                }
             }
         }
-        String[] arr = new String[lines.size()];
-        for (int i=0;i<arr.length;i++) arr[i]=(String)lines.elementAt(i);
+        return null;
+    }
+
+    private PyValue tryMulDiv(String expr, Scope scope) {
+        int depth = 0; boolean inStr = false;
+        for (int i = expr.length()-1; i >= 1; i--) {
+            char c = expr.charAt(i);
+            if (c == ')' || c == ']' || c == '}') depth++;
+            else if (c == '(' || c == '[' || c == '{') depth--;
+            else if (c == '\'' || c == '"') inStr = !inStr;
+            if (depth == 0 && !inStr) {
+                if (c == '*' && i+1 < expr.length() && expr.charAt(i+1) == '*') {
+                    String lhs = expr.substring(0, i).trim();
+                    String rhs = expr.substring(i+2).trim();
+                    if (lhs.length() > 0) return arith(evalExpr(lhs, scope), evalExpr(rhs, scope), "**");
+                }
+                if (c == '/' && i+1 < expr.length() && expr.charAt(i+1) == '/') {
+                    String lhs = expr.substring(0, i).trim();
+                    String rhs = expr.substring(i+2).trim();
+                    if (lhs.length() > 0) return arith(evalExpr(lhs, scope), evalExpr(rhs, scope), "//");
+                }
+                if ((c == '*' || c == '/' || c == '%') &&
+                    (i == 0 || expr.charAt(i-1) != '*') &&
+                    (i+1 >= expr.length() || expr.charAt(i+1) != '/')) {
+                    String lhs = expr.substring(0, i).trim();
+                    String rhs = expr.substring(i+1).trim();
+                    if (lhs.length() > 0) return arith(evalExpr(lhs, scope), evalExpr(rhs, scope), String.valueOf(c));
+                }
+            }
+        }
+        return null;
+    }
+
+    private PyValue arith(PyValue l, PyValue r, String op) {
+        // String repetition: "x" * 3
+        if (op.equals("*") && l.type == T_STR && (r.type == T_INT || r.type == T_BOOL)) {
+            StringBuffer sb = new StringBuffer();
+            int n = (int) toInt(r);
+            for (int i = 0; i < n; i++) sb.append(l.sVal);
+            return PyValue.ofStr(sb.toString());
+        }
+        // String concat
+        if (op.equals("+") && l.type == T_STR)  return PyValue.ofStr(l.sVal + r.repr());
+        if (op.equals("+") && r.type == T_STR)  return PyValue.ofStr(l.repr() + r.sVal);
+        // List concat
+        if (op.equals("+") && l.type == T_LIST && r.type == T_LIST) {
+            Vector v = new Vector(); for (int i=0;i<l.listVal.size();i++) v.addElement(l.listVal.elementAt(i));
+            for (int i=0;i<r.listVal.size();i++) v.addElement(r.listVal.elementAt(i));
+            return PyValue.ofList(v);
+        }
+
+        double lv = toDouble(l), rv = toDouble(r);
+        boolean bothInt = (l.type == T_INT || l.type == T_BOOL) && (r.type == T_INT || r.type == T_BOOL);
+
+        if (op.equals("+"))  return bothInt ? PyValue.ofInt((long)(lv+rv)) : PyValue.ofFloat(lv+rv);
+        if (op.equals("-"))  return bothInt ? PyValue.ofInt((long)(lv-rv)) : PyValue.ofFloat(lv-rv);
+        if (op.equals("*"))  return bothInt ? PyValue.ofInt((long)(lv*rv)) : PyValue.ofFloat(lv*rv);
+        if (op.equals("/"))  return PyValue.ofFloat(rv == 0 ? 0 : lv/rv);
+        if (op.equals("//")) return PyValue.ofInt(rv == 0 ? 0 : (long)Math.floor(lv/rv));
+        if (op.equals("%"))  return bothInt ? PyValue.ofInt(rv == 0 ? 0 : (long)lv % (long)rv) : PyValue.ofFloat(lv % rv);
+        if (op.equals("**")) return bothInt && rv >= 0 ? PyValue.ofInt((long)powD(lv,rv)) : PyValue.ofFloat(powD(lv,rv));
+        return PyValue.none();
+    }
+
+    // -- List comprehension ------------------------------------------------
+    private PyValue evalListComp(String expr, Scope scope) {
+        // [expr for var in iter] or [expr for var in iter if cond]
+        String inner = expr.substring(1, expr.length()-1).trim();
+        int forIdx = inner.indexOf(" for ");
+        if (forIdx < 0) return evalList(expr, scope);
+        String valExpr = inner.substring(0, forIdx).trim();
+        String rest    = inner.substring(forIdx + 5).trim();
+        int inIdx = rest.indexOf(" in ");
+        if (inIdx < 0) return PyValue.ofList(new Vector());
+        String var    = rest.substring(0, inIdx).trim();
+        String iterAndCond = rest.substring(inIdx+4).trim();
+        String iterExpr, condExpr = null;
+        int ifIdx = iterAndCond.indexOf(" if ");
+        if (ifIdx >= 0) {
+            iterExpr = iterAndCond.substring(0, ifIdx).trim();
+            condExpr = iterAndCond.substring(ifIdx+4).trim();
+        } else {
+            iterExpr = iterAndCond;
+        }
+        PyValue iterable = evalExpr(iterExpr, scope);
+        Vector items = toIterable(iterable);
+        if (items == null) return PyValue.ofList(new Vector());
+        Vector result = new Vector();
+        for (int i = 0; i < items.size(); i++) {
+            Scope ls = new Scope(scope);
+            ls.set(var, (PyValue)items.elementAt(i));
+            if (condExpr != null && !evalExpr(condExpr, ls).isTruthy()) continue;
+            result.addElement(evalExpr(valExpr, ls));
+        }
+        return PyValue.ofList(result);
+    }
+
+    // -- Atom evaluation ---------------------------------------------------
+    private PyValue evalAtom(String expr, Scope scope) {
+        if (expr.length() == 0) return PyValue.none();
+
+        // Parenthesised expression
+        if (expr.startsWith("(") && expr.endsWith(")") && matchingClose(expr, 0) == expr.length()-1) {
+            String inner = expr.substring(1, expr.length()-1).trim();
+            // tuple?
+            if (inner.indexOf(',') >= 0) {
+                String[] parts = splitByComma(inner);
+                Vector v = new Vector();
+                for (int i = 0; i < parts.length; i++) v.addElement(evalExpr(parts[i].trim(), scope));
+                return PyValue.ofList(v);
+            }
+            return evalExpr(inner, scope);
+        }
+
+        // List literal
+        if (expr.startsWith("[")) return evalList(expr, scope);
+
+        // Dict literal
+        if (expr.startsWith("{")) return evalDict(expr, scope);
+
+        // String literals
+        if ((expr.startsWith("\"\"\"") && expr.endsWith("\"\"\"")) ||
+            (expr.startsWith("'''") && expr.endsWith("'''"))) {
+            return PyValue.ofStr(expr.substring(3, expr.length()-3));
+        }
+        if ((expr.startsWith("\"") && expr.endsWith("\"")) ||
+            (expr.startsWith("'") && expr.endsWith("'"))) {
+            return PyValue.ofStr(unescapeStr(expr.substring(1, expr.length()-1)));
+        }
+
+        // Numeric literals
+        if (isInteger(expr)) return PyValue.ofInt(Long.parseLong(expr));
+        if (isFloat(expr))   return PyValue.ofFloat(Double.parseDouble(expr));
+
+        // Boolean / None
+        if (expr.equals("True"))  return PyValue.ofBool(true);
+        if (expr.equals("False")) return PyValue.ofBool(false);
+        if (expr.equals("None"))  return PyValue.none();
+
+        // lambda
+        if (expr.startsWith("lambda ")) return evalLambda(expr, scope);
+
+        // Subscript / attribute access / call - check rightmost bracket
+        // a[b], a.b, a(b)
+        PyValue chained = evalChained(expr, scope);
+        if (chained != null) return chained;
+
+        // Variable lookup
+        PyValue v = scope.get(expr);
+        if (v != null) return v;
+
+        // Try as function call without parens (shouldn't happen)
+        throw new RuntimeException("NameError: name '" + expr + "' is not defined");
+    }
+
+    private PyValue evalLambda(String expr, Scope scope) {
+        // lambda x, y: expr
+        String body = expr.substring(7).trim();
+        int colonIdx = body.indexOf(':');
+        if (colonIdx < 0) return PyValue.none();
+        String paramStr = body.substring(0, colonIdx).trim();
+        String bodyExpr = body.substring(colonIdx+1).trim();
+
+        PyValue func = new PyValue();
+        func.type = T_FUNC;
+        func.funcClosure = scope;
+        func.funcLines = new String[]{"    return " + bodyExpr};
+        func.funcDefaults = new Hashtable();
+        if (paramStr.length() > 0) {
+            String[] parts = splitStr(paramStr, ",");
+            func.funcParams = new String[parts.length];
+            for (int i = 0; i < parts.length; i++) func.funcParams[i] = parts[i].trim();
+        } else {
+            func.funcParams = new String[0];
+        }
+        return func;
+    }
+
+    // -- Chained: attr access, subscript, call -----------------------------
+    private PyValue evalChained(String expr, Scope scope) {
+        // Find a call, subscript, or attribute at top level
+        // Walk from right to find outermost operation
+        int depth = 0;
+        boolean inStr = false; char sc = 0;
+        for (int i = expr.length()-1; i >= 0; i--) {
+            char c = expr.charAt(i);
+            if (c == ')' || c == ']' || c == '}') { depth++; continue; }
+            if (c == '(' || c == '[' || c == '{') {
+                depth--;
+                if (depth < 0) return null; // unbalanced
+                if (depth == 0) {
+                    if (c == '(') {
+                        // function call
+                        String funcExpr = expr.substring(0, i).trim();
+                        String argStr   = expr.substring(i+1, expr.length()-1).trim();
+                        if (funcExpr.length() == 0) return null;
+                        return evalCall(funcExpr, argStr, scope);
+                    }
+                    if (c == '[') {
+                        String objExpr = expr.substring(0, i).trim();
+                        String keyExpr = expr.substring(i+1, expr.length()-1).trim();
+                        if (objExpr.length() == 0) return null;
+                        PyValue obj = evalExpr(objExpr, scope);
+                        return evalSubscript(obj, keyExpr, scope);
+                    }
+                }
+            }
+        }
+        // Attribute access: last dot at depth 0
+        depth = 0; inStr = false;
+        for (int i = expr.length()-1; i >= 0; i--) {
+            char c = expr.charAt(i);
+            if (c == ')' || c == ']') depth++;
+            else if (c == '(' || c == '[') depth--;
+            if (depth == 0 && c == '.') {
+                String objExpr  = expr.substring(0, i).trim();
+                String attrPart = expr.substring(i+1).trim();
+                if (objExpr.length() == 0 || attrPart.length() == 0) return null;
+                // Check it's not a float literal
+                if (isInteger(objExpr)) return null;
+                PyValue obj = evalExpr(objExpr, scope);
+                return getAttr(obj, attrPart, scope);
+            }
+        }
+        return null;
+    }
+
+    // -- Subscript ---------------------------------------------------------
+    private PyValue evalSubscript(PyValue obj, String keyExpr, Scope scope) {
+        // slice: a:b or a:b:c
+        if (keyExpr.indexOf(":") >= 0) {
+            String[] parts = splitStr(keyExpr, ":", -1);
+            int start = 0, end = -1;
+            if (parts[0].trim().length() > 0) start = (int) toInt(evalExpr(parts[0].trim(), scope));
+            if (parts[1].trim().length() > 0) end   = (int) toInt(evalExpr(parts[1].trim(), scope));
+            if (obj.type == T_STR) {
+                int len = obj.sVal.length();
+                if (start < 0) start = Math.max(0, len + start);
+                if (end < 0 && parts[1].trim().length() > 0) end = Math.max(0, len + end);
+                if (end < 0 || end > len) end = len;
+                if (start > len) start = len;
+                return PyValue.ofStr(start <= end ? obj.sVal.substring(start, end) : "");
+            }
+            if (obj.type == T_LIST) {
+                int len = obj.listVal.size();
+                if (start < 0) start = Math.max(0, len + start);
+                if (end < 0 && parts[1].trim().length() > 0) end = Math.max(0, len + end);
+                if (end < 0 || end > len) end = len;
+                Vector v = new Vector();
+                for (int i = start; i < end; i++) v.addElement(obj.listVal.elementAt(i));
+                return PyValue.ofList(v);
+            }
+        }
+
+        PyValue key = evalExpr(keyExpr, scope);
+        if (obj.type == T_STR) {
+            int idx = (int) toInt(key);
+            if (idx < 0) idx += obj.sVal.length();
+            if (idx < 0 || idx >= obj.sVal.length()) throw new RuntimeException("IndexError: string index out of range");
+            return PyValue.ofStr(String.valueOf(obj.sVal.charAt(idx)));
+        }
+        if (obj.type == T_LIST) {
+            int idx = (int) toInt(key);
+            if (idx < 0) idx += obj.listVal.size();
+            if (idx < 0 || idx >= obj.listVal.size()) throw new RuntimeException("IndexError: list index out of range");
+            return (PyValue) obj.listVal.elementAt(idx);
+        }
+        if (obj.type == T_DICT) {
+            PyValue v = (PyValue) obj.dictVal.get(key.repr());
+            if (v == null) throw new RuntimeException("KeyError: " + key.repr());
+            return v;
+        }
+        throw new RuntimeException("TypeError: not subscriptable");
+    }
+
+    // -- Attribute access --------------------------------------------------
+    private PyValue getAttr(PyValue obj, String attrCall, Scope scope) {
+        // attrCall may be "method(args)" or just "attr"
+        boolean isCall = attrCall.endsWith(")") && attrCall.indexOf('(') >= 0;
+        String methodName;
+        String argStr = "";
+        if (isCall) {
+            int lp = attrCall.indexOf('(');
+            methodName = attrCall.substring(0, lp).trim();
+            argStr     = attrCall.substring(lp+1, attrCall.length()-1).trim();
+        } else {
+            methodName = attrCall;
+        }
+
+        // String methods
+        if (obj.type == T_STR) return strMethod(obj, methodName, argStr, scope, isCall);
+        // List methods
+        if (obj.type == T_LIST) return listMethod(obj, methodName, argStr, scope, isCall);
+        // Dict methods
+        if (obj.type == T_DICT) return dictMethod(obj, methodName, argStr, scope, isCall);
+        // Object attribute
+        if (obj.type == T_OBJ) {
+            if (obj.objAttrs != null && obj.objAttrs.containsKey(methodName)) {
+                PyValue attr = (PyValue) obj.objAttrs.get(methodName);
+                if (isCall && attr.type == T_FUNC) {
+                    return callFunction(attr, argStr, scope, obj);
+                }
+                return attr;
+            }
+            // look up in class
+            PyValue cls = globalScope.get(obj.objClassName);
+            if (cls != null) {
+                PyValue method = findClassMethod(cls, methodName, scope);
+                if (method != null && isCall) return callFunction(method, argStr, scope, obj);
+                if (method != null) return method;
+            }
+        }
+        // Math module attrs (when accessed as module)
+        if (obj.type == T_NONE && methodName.equals("pi")) return PyValue.ofFloat(Math.PI);
+
+        throw new RuntimeException("AttributeError: no attribute '" + methodName + "'");
+    }
+
+    private PyValue findClassMethod(PyValue cls, String name, Scope scope) {
+        if (cls.classLines == null) return null;
+        // scan class body for "def name"
+        for (int i = 0; i < cls.classLines.length; i++) {
+            String line = cls.classLines[i].trim();
+            if (line.startsWith("def " + name + "(")) {
+                // build a temp function
+                PyValue func = new PyValue();
+                func.type = T_FUNC;
+                func.funcClosure = scope;
+                String[] body = new String[cls.classLines.length - i - 1];
+                System.arraycopy(cls.classLines, i+1, body, 0, body.length);
+                func.funcLines = body;
+                // parse params
+                int lp = line.indexOf('('), rp = line.lastIndexOf(')');
+                String paramStr = (lp >= 0 && rp > lp) ? line.substring(lp+1, rp) : "";
+                Vector params = new Vector();
+                if (paramStr.length() > 0) {
+                    String[] parts = splitStr(paramStr, ",");
+                    for (int p = 0; p < parts.length; p++) {
+                        String pn = parts[p].trim();
+                        if (!pn.equals("self")) params.addElement(pn);
+                    }
+                }
+                func.funcParams = new String[params.size()];
+                for (int p = 0; p < func.funcParams.length; p++) func.funcParams[p] = (String)params.elementAt(p);
+                func.funcDefaults = new Hashtable();
+                return func;
+            }
+        }
+        return null;
+    }
+
+    // -- String methods ----------------------------------------------------
+    private PyValue strMethod(PyValue obj, String method, String argStr, Scope scope, boolean isCall) {
+        String s = obj.sVal;
+        if (!isCall) {
+            if (method.equals("__len__")) return PyValue.ofInt(s.length());
+            return PyValue.ofStr(s); // fallback
+        }
+        String[] args = argStr.length() > 0 ? evalArgs(argStr, scope) : new String[0];
+        PyValue[] avals = evalArgVals(argStr, scope);
+
+        if (method.equals("upper"))       return PyValue.ofStr(s.toUpperCase());
+        if (method.equals("lower"))       return PyValue.ofStr(s.toLowerCase());
+        if (method.equals("strip"))       return PyValue.ofStr(s.trim());
+        if (method.equals("lstrip"))      return PyValue.ofStr(lstrip(s));
+        if (method.equals("rstrip"))      return PyValue.ofStr(rstrip(s));
+        if (method.equals("len"))         return PyValue.ofInt(s.length());
+        if (method.equals("startswith"))  return PyValue.ofBool(avals.length > 0 && s.startsWith(avals[0].repr()));
+        if (method.equals("endswith"))    return PyValue.ofBool(avals.length > 0 && s.endsWith(avals[0].repr()));
+        if (method.equals("find"))        return PyValue.ofInt(avals.length > 0 ? s.indexOf(avals[0].repr()) : -1);
+        if (method.equals("rfind"))       { if (avals.length == 0) return PyValue.ofInt(-1); String sub = avals[0].repr(); int rfi = -1; for (int _i = s.length() - sub.length(); _i >= 0; _i--) { if (s.substring(_i, _i + sub.length()).equals(sub)) { rfi = _i; break; } } return PyValue.ofInt(rfi); }
+        if (method.equals("index"))       { int idx = avals.length > 0 ? s.indexOf(avals[0].repr()) : -1; if (idx<0) throw new RuntimeException("ValueError: substring not found"); return PyValue.ofInt(idx); }
+        if (method.equals("count"))       return PyValue.ofInt(avals.length > 0 ? countOccurrences(s, avals[0].repr()) : 0);
+        if (method.equals("replace"))     { if (avals.length >= 2) { String res = replaceAll(s, avals[0].repr(), avals[1].repr()); return PyValue.ofStr(res); } return obj; }
+        if (method.equals("split")) {
+            String sep = avals.length > 0 ? avals[0].repr() : null;
+            Vector v = new Vector();
+            if (sep == null || sep.equals(" ")) {
+                String[] parts = splitWS(s);
+                for (int i = 0; i < parts.length; i++) if (parts[i].length() > 0) v.addElement(PyValue.ofStr(parts[i]));
+            } else {
+                int start = 0, idx;
+                while ((idx = s.indexOf(sep, start)) >= 0) {
+                    v.addElement(PyValue.ofStr(s.substring(start, idx)));
+                    start = idx + sep.length();
+                }
+                v.addElement(PyValue.ofStr(s.substring(start)));
+            }
+            return PyValue.ofList(v);
+        }
+        if (method.equals("join")) {
+            if (avals.length == 0) return obj;
+            PyValue iterable = avals[0];
+            Vector items = toIterable(iterable);
+            if (items == null) return obj;
+            StringBuffer sb = new StringBuffer();
+            for (int i = 0; i < items.size(); i++) {
+                if (i > 0) sb.append(s);
+                sb.append(((PyValue)items.elementAt(i)).repr());
+            }
+            return PyValue.ofStr(sb.toString());
+        }
+        if (method.equals("format")) {
+            return PyValue.ofStr(formatStr(s, avals));
+        }
+        if (method.equals("zfill")) {
+            int width = avals.length > 0 ? (int)toInt(avals[0]) : 0;
+            while (s.length() < width) s = "0" + s;
+            return PyValue.ofStr(s);
+        }
+        if (method.equals("isdigit")) { for (int i=0;i<s.length();i++) if (!Character.isDigit(s.charAt(i))) return PyValue.ofBool(false); return PyValue.ofBool(s.length() > 0); }
+        if (method.equals("isalpha")) { for (int i=0;i<s.length();i++) if (!isLetter(s.charAt(i))) return PyValue.ofBool(false); return PyValue.ofBool(s.length() > 0); }
+        if (method.equals("isalnum")) { for (int i=0;i<s.length();i++) { char c = s.charAt(i); if (!Character.isDigit(c) && !isLetter(c)) return PyValue.ofBool(false); } return PyValue.ofBool(s.length() > 0); }
+        if (method.equals("center")) {
+            int width = avals.length > 0 ? (int)toInt(avals[0]) : s.length();
+            String fill = avals.length > 1 ? avals[1].repr() : " ";
+            int pad = width - s.length();
+            if (pad <= 0) return PyValue.ofStr(s);
+            StringBuffer sb = new StringBuffer();
+            for (int i = 0; i < pad/2; i++) sb.append(fill);
+            sb.append(s);
+            for (int i = 0; i < (pad+1)/2; i++) sb.append(fill);
+            return PyValue.ofStr(sb.toString());
+        }
+        if (method.equals("ljust")) {
+            int width = avals.length > 0 ? (int)toInt(avals[0]) : s.length();
+            StringBuffer sb = new StringBuffer(s);
+            while (sb.length() < width) sb.append(' ');
+            return PyValue.ofStr(sb.toString());
+        }
+        if (method.equals("rjust")) {
+            int width = avals.length > 0 ? (int)toInt(avals[0]) : s.length();
+            StringBuffer sb = new StringBuffer();
+            while (sb.length() + s.length() < width) sb.append(' ');
+            sb.append(s);
+            return PyValue.ofStr(sb.toString());
+        }
+        return PyValue.ofStr(s);
+    }
+
+    private String formatStr(String template, PyValue[] args) {
+        StringBuffer sb = new StringBuffer();
+        int argIdx = 0;
+        int i = 0;
+        while (i < template.length()) {
+            char c = template.charAt(i);
+            if (c == '{') {
+                int close = template.indexOf('}', i);
+                if (close < 0) { sb.append(c); i++; continue; }
+                String spec = template.substring(i+1, close).trim();
+                PyValue val;
+                if (spec.length() == 0 || spec.equals("0")) {
+                    val = argIdx < args.length ? args[argIdx++] : PyValue.none();
+                } else {
+                    try { val = argIdx < args.length ? args[Integer.parseInt(spec)] : PyValue.none(); }
+                    catch (NumberFormatException e) { val = PyValue.none(); }
+                }
+                sb.append(val.repr());
+                i = close + 1;
+            } else {
+                sb.append(c); i++;
+            }
+        }
+        return sb.toString();
+    }
+
+    // -- List methods ------------------------------------------------------
+    private PyValue listMethod(PyValue obj, String method, String argStr, Scope scope, boolean isCall) {
+        Vector list = obj.listVal;
+        PyValue[] avals = isCall ? evalArgVals(argStr, scope) : new PyValue[0];
+
+        if (method.equals("append"))  { if (avals.length > 0) list.addElement(avals[0]); return PyValue.none(); }
+        if (method.equals("extend"))  { if (avals.length > 0 && avals[0].type == T_LIST) for (int i=0;i<avals[0].listVal.size();i++) list.addElement(avals[0].listVal.elementAt(i)); return PyValue.none(); }
+        if (method.equals("pop"))     {
+            int idx = (avals.length > 0) ? (int)toInt(avals[0]) : list.size()-1;
+            if (idx < 0) idx += list.size();
+            if (idx < 0 || idx >= list.size()) throw new RuntimeException("IndexError: pop index out of range");
+            PyValue v = (PyValue)list.elementAt(idx); list.removeElementAt(idx); return v;
+        }
+        if (method.equals("remove"))  {
+            if (avals.length > 0) for (int i=0;i<list.size();i++) if (pyEquals((PyValue)list.elementAt(i),avals[0])) { list.removeElementAt(i); return PyValue.none(); }
+            return PyValue.none();
+        }
+        if (method.equals("insert"))  { if (avals.length >= 2) { int idx=(int)toInt(avals[0]); if(idx<0)idx=0; if(idx>list.size())idx=list.size(); list.insertElementAt(avals[1],idx); } return PyValue.none(); }
+        if (method.equals("index"))   { if (avals.length > 0) for (int i=0;i<list.size();i++) if (pyEquals((PyValue)list.elementAt(i),avals[0])) return PyValue.ofInt(i); throw new RuntimeException("ValueError: not in list"); }
+        if (method.equals("count"))   { if (avals.length > 0) { int c=0; for(int i=0;i<list.size();i++) if(pyEquals((PyValue)list.elementAt(i),avals[0])) c++; return PyValue.ofInt(c); } return PyValue.ofInt(0); }
+        if (method.equals("reverse")) { Vector v2=new Vector(); for(int i=list.size()-1;i>=0;i--) v2.addElement(list.elementAt(i)); obj.listVal=v2; return PyValue.none(); }
+        if (method.equals("sort"))    { sortList(list); return PyValue.none(); }
+        if (method.equals("copy"))    { Vector v2=new Vector(); for(int i=0;i<list.size();i++) v2.addElement(list.elementAt(i)); return PyValue.ofList(v2); }
+        if (method.equals("clear"))   { list.removeAllElements(); return PyValue.none(); }
+        if (method.equals("len") || !isCall)    return PyValue.ofInt(list.size());
+        return PyValue.none();
+    }
+
+    private void sortList(Vector list) {
+        // bubble sort
+        for (int i = 0; i < list.size()-1; i++) {
+            for (int j = 0; j < list.size()-i-1; j++) {
+                PyValue a = (PyValue)list.elementAt(j);
+                PyValue b = (PyValue)list.elementAt(j+1);
+                if (toDouble(a) > toDouble(b)) {
+                    list.setElementAt(b, j);
+                    list.setElementAt(a, j+1);
+                }
+            }
+        }
+    }
+
+    // -- Dict methods ------------------------------------------------------
+    private PyValue dictMethod(PyValue obj, String method, String argStr, Scope scope, boolean isCall) {
+        Hashtable dict = obj.dictVal;
+        PyValue[] avals = isCall ? evalArgVals(argStr, scope) : new PyValue[0];
+
+        if (method.equals("keys"))   {
+            Vector v = new Vector();
+            java.util.Enumeration ks = dict.keys();
+            while (ks.hasMoreElements()) v.addElement(PyValue.ofStr((String)ks.nextElement()));
+            return PyValue.ofList(v);
+        }
+        if (method.equals("values")) {
+            Vector v = new Vector();
+            java.util.Enumeration vs = dict.elements();
+            while (vs.hasMoreElements()) v.addElement((PyValue)vs.nextElement());
+            return PyValue.ofList(v);
+        }
+        if (method.equals("items"))  {
+            Vector v = new Vector();
+            java.util.Enumeration ks = dict.keys();
+            while (ks.hasMoreElements()) {
+                String k = (String)ks.nextElement();
+                Vector pair = new Vector(); pair.addElement(PyValue.ofStr(k)); pair.addElement((PyValue)dict.get(k));
+                v.addElement(PyValue.ofList(pair));
+            }
+            return PyValue.ofList(v);
+        }
+        if (method.equals("get"))    {
+            if (avals.length == 0) return PyValue.none();
+            PyValue v = (PyValue)dict.get(avals[0].repr());
+            return v != null ? v : (avals.length > 1 ? avals[1] : PyValue.none());
+        }
+        if (method.equals("pop"))    {
+            if (avals.length > 0) {
+                PyValue v = (PyValue)dict.remove(avals[0].repr());
+                return v != null ? v : (avals.length > 1 ? avals[1] : PyValue.none());
+            }
+            return PyValue.none();
+        }
+        if (method.equals("update")) {
+            if (avals.length > 0 && avals[0].type == T_DICT) {
+                java.util.Enumeration ks = avals[0].dictVal.keys();
+                while (ks.hasMoreElements()) { String k=(String)ks.nextElement(); dict.put(k, avals[0].dictVal.get(k)); }
+            }
+            return PyValue.none();
+        }
+        if (method.equals("clear"))  { dict.clear(); return PyValue.none(); }
+        if (method.equals("copy"))   { Hashtable h2 = new Hashtable(); java.util.Enumeration ks = dict.keys(); while(ks.hasMoreElements()) { String k=(String)ks.nextElement(); h2.put(k, dict.get(k)); } return PyValue.ofDict(h2); }
+        if (method.equals("len") || !isCall) return PyValue.ofInt(dict.size());
+        return PyValue.none();
+    }
+
+    // -- Function call -----------------------------------------------------
+    private PyValue evalCall(String funcExpr, String argStr, Scope scope) {
+        // Built-in functions
+        PyValue builtin = evalBuiltin(funcExpr, argStr, scope);
+        if (builtin != null) return builtin;
+
+        // Look up function
+        PyValue func = evalExpr(funcExpr, scope);
+
+        // Class instantiation
+        if (func.type == T_CLASS) {
+            return instantiateClass(func, argStr, scope);
+        }
+
+        if (func.type != T_FUNC) {
+            throw new RuntimeException("TypeError: '" + funcExpr + "' is not callable");
+        }
+
+        return callFunction(func, argStr, scope, null);
+    }
+
+    private PyValue callFunction(PyValue func, String argStr, Scope scope, PyValue selfObj) {
+        Scope callScope = new Scope(func.funcClosure);
+
+        // bind args
+        PyValue[] argVals = evalArgVals(argStr, scope);
+        int offset = (selfObj != null) ? 0 : 0;
+        for (int i = 0; i < func.funcParams.length; i++) {
+            if (i < argVals.length) {
+                callScope.set(func.funcParams[i], argVals[i]);
+            } else if (func.funcDefaults.containsKey(func.funcParams[i])) {
+                String defExpr = (String) func.funcDefaults.get(func.funcParams[i]);
+                callScope.set(func.funcParams[i], evalExpr(defExpr, scope));
+            }
+        }
+        if (selfObj != null) callScope.set("self", selfObj);
+
+        // execute
+        int bodyIndent = -1;
+        for (int i = 0; i < func.funcLines.length; i++) {
+            String t = func.funcLines[i].trim();
+            if (t.length() > 0) { bodyIndent = getIndent(func.funcLines[i]); break; }
+        }
+        if (bodyIndent < 0) return PyValue.none();
+
+        int[] ptr = {0};
+        try {
+            executeBlock(func.funcLines, ptr, callScope, bodyIndent);
+        } catch (ReturnSignal rs) {
+            return rs.value;
+        }
+        return PyValue.none();
+    }
+
+    private PyValue instantiateClass(PyValue cls, String argStr, Scope scope) {
+        PyValue obj = new PyValue();
+        obj.type = T_OBJ;
+        obj.objClassName = cls.className;
+        obj.objAttrs = new Hashtable();
+
+        // call __init__ if present
+        PyValue initMethod = findClassMethod(cls, "__init__", scope);
+        if (initMethod != null) {
+            callFunction(initMethod, argStr, scope, obj);
+        }
+        return obj;
+    }
+
+    // -- Built-in functions ------------------------------------------------
+    private PyValue evalBuiltin(String name, String argStr, Scope scope) {
+        // print()
+        if (name.equals("print")) {
+            String[] parts = splitStr(argStr, ","); // naive split
+            // better: use evalArgVals
+            PyValue[] avals = evalArgVals(argStr, scope);
+            StringBuffer sb = new StringBuffer();
+            String sep = " ", end = "\n";
+            Vector positional = new Vector();
+            for (int i = 0; i < avals.length; i++) {
+                // we'll reconstruct: detect sep= and end= from raw argStr
+                positional.addElement(avals[i]);
+            }
+            // check for sep= end= in argStr
+            if (argStr.indexOf("sep=") >= 0) {
+                int si = argStr.indexOf("sep=");
+                String sv = argStr.substring(si+4).trim();
+                if (sv.startsWith("\"") || sv.startsWith("'")) {
+                    int end2 = sv.indexOf(sv.charAt(0), 1);
+                    if (end2 > 0) sep = sv.substring(1, end2);
+                }
+            }
+            if (argStr.indexOf("end=") >= 0) {
+                int ei = argStr.indexOf("end=");
+                String ev = argStr.substring(ei+4).trim();
+                if (ev.startsWith("\"") || ev.startsWith("'")) {
+                    int end2 = ev.indexOf(ev.charAt(0), 1);
+                    if (end2 > 0) end = unescapeStr(ev.substring(1, end2));
+                }
+            }
+            for (int i = 0; i < positional.size(); i++) {
+                if (i > 0) sb.append(sep);
+                sb.append(((PyValue)positional.elementAt(i)).repr());
+            }
+            String out = sb.toString();
+            if (!end.equals("\n")) out = out + end;
+            listener.onOutput(out);
+            return PyValue.none();
+        }
+
+        // input / raw_input
+        if (name.equals("input") || name.equals("raw_input")) {
+            PyValue[] avals = evalArgVals(argStr, scope);
+            String prompt = avals.length > 0 ? avals[0].repr() : "";
+            String inp = listener.onInput(prompt);
+            return PyValue.ofStr(inp != null ? inp : "");
+        }
+
+        // len()
+        if (name.equals("len")) {
+            PyValue v = evalArgVals(argStr, scope)[0];
+            if (v.type == T_STR)  return PyValue.ofInt(v.sVal.length());
+            if (v.type == T_LIST) return PyValue.ofInt(v.listVal.size());
+            if (v.type == T_DICT) return PyValue.ofInt(v.dictVal.size());
+            throw new RuntimeException("TypeError: object has no len()");
+        }
+
+        // type()
+        if (name.equals("type")) {
+            PyValue v = evalArgVals(argStr, scope)[0];
+            switch (v.type) {
+                case T_INT:   return PyValue.ofStr("<class 'int'>");
+                case T_FLOAT: return PyValue.ofStr("<class 'float'>");
+                case T_STR:   return PyValue.ofStr("<class 'str'>");
+                case T_BOOL:  return PyValue.ofStr("<class 'bool'>");
+                case T_NONE:  return PyValue.ofStr("<class 'NoneType'>");
+                case T_LIST:  return PyValue.ofStr("<class 'list'>");
+                case T_DICT:  return PyValue.ofStr("<class 'dict'>");
+                case T_FUNC:  return PyValue.ofStr("<class 'function'>");
+                default: return PyValue.ofStr("<class 'object'>");
+            }
+        }
+
+        // int() float() str() bool()
+        if (name.equals("int"))   { PyValue[] a = evalArgVals(argStr, scope); if (a.length == 0) return PyValue.ofInt(0); if (a[0].type==T_STR) { try { return PyValue.ofInt(Long.parseLong(a[0].sVal.trim())); } catch(Exception e) { throw new RuntimeException("ValueError: invalid literal for int(): '" + a[0].sVal + "'"); } } return PyValue.ofInt(toInt(a[0])); }
+        if (name.equals("float")) { PyValue[] a = evalArgVals(argStr, scope); if (a.length == 0) return PyValue.ofFloat(0); if (a[0].type==T_STR) { try { return PyValue.ofFloat(Double.parseDouble(a[0].sVal.trim())); } catch(Exception e) { throw new RuntimeException("ValueError: could not convert string to float"); } } return PyValue.ofFloat(toDouble(a[0])); }
+        if (name.equals("str"))   { PyValue[] a = evalArgVals(argStr, scope); if (a.length == 0) return PyValue.ofStr(""); return PyValue.ofStr(a[0].repr()); }
+        if (name.equals("bool"))  { PyValue[] a = evalArgVals(argStr, scope); if (a.length == 0) return PyValue.ofBool(false); return PyValue.ofBool(a[0].isTruthy()); }
+        if (name.equals("repr"))  { PyValue[] a = evalArgVals(argStr, scope); if (a.length == 0) return PyValue.ofStr("None"); PyValue v=a[0]; if(v.type==T_STR) return PyValue.ofStr("'"+v.sVal+"'"); return PyValue.ofStr(v.repr()); }
+
+        // range()
+        if (name.equals("range")) {
+            PyValue[] a = evalArgVals(argStr, scope);
+            long start = 0, stop, step = 1;
+            if (a.length == 1) stop = toInt(a[0]);
+            else if (a.length >= 2) { start = toInt(a[0]); stop = toInt(a[1]); if (a.length >= 3) step = toInt(a[2]); }
+            else return PyValue.ofList(new Vector());
+            Vector v = new Vector();
+            if (step > 0) for (long i = start; i < stop; i += step) v.addElement(PyValue.ofInt(i));
+            else if (step < 0) for (long i = start; i > stop; i += step) v.addElement(PyValue.ofInt(i));
+            return PyValue.ofList(v);
+        }
+
+        // abs, min, max, sum, round, pow (builtins)
+        if (name.equals("abs"))   { PyValue[] a = evalArgVals(argStr, scope); if(a.length==0) return PyValue.ofInt(0); PyValue v=a[0]; if(v.type==T_INT) return PyValue.ofInt(Math.abs(v.iVal)); return PyValue.ofFloat(Math.abs(v.dVal)); }
+        if (name.equals("pow"))   { PyValue[] a = evalArgVals(argStr, scope); if(a.length<2) return PyValue.ofInt(0); double r=powD(toDouble(a[0]),toDouble(a[1])); return (a[0].type==T_INT&&a[1].type==T_INT&&toInt(a[1])>=0)?PyValue.ofInt((long)r):PyValue.ofFloat(r); }
+        if (name.equals("round")) { PyValue[] a = evalArgVals(argStr, scope); if(a.length==0) return PyValue.ofInt(0); double v=toDouble(a[0]); int dp=a.length>1?(int)toInt(a[1]):0; double mult=powD(10,dp); return dp==0?PyValue.ofInt((long)(v + (v < 0 ? -0.5 : 0.5))):PyValue.ofFloat(((long)(v*mult + (v*mult < 0 ? -0.5 : 0.5)))/mult); }
+        if (name.equals("min"))   { PyValue[] a = evalArgVals(argStr, scope); if(a.length==0) throw new RuntimeException("TypeError: min() takes at least 1 arg"); if(a.length==1&&a[0].type==T_LIST) { a=listToArray(a[0].listVal); } PyValue m=a[0]; for(int i=1;i<a.length;i++) if(toDouble(a[i])<toDouble(m)) m=a[i]; return m; }
+        if (name.equals("max"))   { PyValue[] a = evalArgVals(argStr, scope); if(a.length==0) throw new RuntimeException("TypeError: max() takes at least 1 arg"); if(a.length==1&&a[0].type==T_LIST) { a=listToArray(a[0].listVal); } PyValue m=a[0]; for(int i=1;i<a.length;i++) if(toDouble(a[i])>toDouble(m)) m=a[i]; return m; }
+        if (name.equals("sum"))   { PyValue[] a = evalArgVals(argStr, scope); if(a.length==0) return PyValue.ofInt(0); Vector items=(a[0].type==T_LIST)?a[0].listVal:null; if(items==null) return PyValue.ofInt(0); long isum=0; double dsum=0; boolean isF=false; for(int i=0;i<items.size();i++){PyValue v=(PyValue)items.elementAt(i);if(v.type==T_FLOAT)isF=true;if(isF)dsum+=toDouble(v);else isum+=toInt(v);} return isF?PyValue.ofFloat(dsum+(double)isum):PyValue.ofInt(isum); }
+
+        // sorted(), reversed()
+        if (name.equals("sorted")) {
+            PyValue[] a = evalArgVals(argStr, scope);
+            if (a.length == 0) return PyValue.ofList(new Vector());
+            Vector orig = toIterable(a[0]);
+            if (orig == null) return PyValue.ofList(new Vector());
+            Vector copy = new Vector();
+            for (int i=0;i<orig.size();i++) copy.addElement(orig.elementAt(i));
+            sortList(copy);
+            return PyValue.ofList(copy);
+        }
+        if (name.equals("reversed")) {
+            PyValue[] a = evalArgVals(argStr, scope);
+            if (a.length == 0) return PyValue.ofList(new Vector());
+            Vector orig = toIterable(a[0]);
+            if (orig == null) return PyValue.ofList(new Vector());
+            Vector rev = new Vector();
+            for (int i=orig.size()-1;i>=0;i--) rev.addElement(orig.elementAt(i));
+            return PyValue.ofList(rev);
+        }
+
+        // enumerate(), zip()
+        if (name.equals("enumerate")) {
+            PyValue[] a = evalArgVals(argStr, scope);
+            if (a.length == 0) return PyValue.ofList(new Vector());
+            Vector orig = toIterable(a[0]);
+            if (orig == null) return PyValue.ofList(new Vector());
+            Vector result = new Vector();
+            for (int i=0;i<orig.size();i++) {
+                Vector pair = new Vector(); pair.addElement(PyValue.ofInt(i)); pair.addElement(orig.elementAt(i));
+                result.addElement(PyValue.ofList(pair));
+            }
+            return PyValue.ofList(result);
+        }
+        if (name.equals("zip")) {
+            PyValue[] a = evalArgVals(argStr, scope);
+            if (a.length == 0) return PyValue.ofList(new Vector());
+            int minLen = Integer.MAX_VALUE;
+            Vector[] iters = new Vector[a.length];
+            for (int i=0;i<a.length;i++) { iters[i]=toIterable(a[i]); if(iters[i]==null)return PyValue.ofList(new Vector()); if(iters[i].size()<minLen)minLen=iters[i].size(); }
+            Vector result = new Vector();
+            for (int i=0;i<minLen;i++) { Vector tuple=new Vector(); for(int j=0;j<iters.length;j++) tuple.addElement(iters[j].elementAt(i)); result.addElement(PyValue.ofList(tuple)); }
+            return PyValue.ofList(result);
+        }
+
+        // list() dict() tuple() set()
+        if (name.equals("list"))  { PyValue[] a = evalArgVals(argStr, scope); if(a.length==0) return PyValue.ofList(new Vector()); Vector v=toIterable(a[0]); return PyValue.ofList(v != null ? v : new Vector()); }
+        if (name.equals("dict"))  { return PyValue.ofDict(new Hashtable()); }
+        if (name.equals("tuple")) { PyValue[] a = evalArgVals(argStr, scope); if(a.length==0) return PyValue.ofList(new Vector()); Vector v=toIterable(a[0]); return PyValue.ofList(v != null ? v : new Vector()); }
+        if (name.equals("set"))   { PyValue[] a = evalArgVals(argStr, scope); if(a.length==0) return PyValue.ofList(new Vector()); Vector v=toIterable(a[0]); if(v==null)return PyValue.ofList(new Vector()); Hashtable seen=new Hashtable(); Vector r=new Vector(); for(int i=0;i<v.size();i++){PyValue x=(PyValue)v.elementAt(i);if(!seen.containsKey(x.repr())){seen.put(x.repr(),"1");r.addElement(x);}} return PyValue.ofList(r); }
+
+        // isinstance(), hasattr(), getattr()
+        if (name.equals("isinstance")) {
+            PyValue[] a = evalArgVals(argStr, scope);
+            if (a.length < 2) return PyValue.ofBool(false);
+            String tn = a[1].type == T_STR ? a[1].sVal : a[1].repr();
+            switch (a[0].type) {
+                case T_INT:   return PyValue.ofBool(tn.equals("int") || tn.equals("<class 'int'>"));
+                case T_FLOAT: return PyValue.ofBool(tn.equals("float") || tn.equals("<class 'float'>"));
+                case T_STR:   return PyValue.ofBool(tn.equals("str") || tn.equals("<class 'str'>"));
+                case T_BOOL:  return PyValue.ofBool(tn.equals("bool") || tn.equals("<class 'bool'>"));
+                case T_LIST:  return PyValue.ofBool(tn.equals("list") || tn.equals("<class 'list'>"));
+                case T_DICT:  return PyValue.ofBool(tn.equals("dict") || tn.equals("<class 'dict'>"));
+                default: return PyValue.ofBool(false);
+            }
+        }
+        if (name.equals("hasattr")) {
+            PyValue[] a = evalArgVals(argStr, scope);
+            if (a.length < 2) return PyValue.ofBool(false);
+            if (a[0].type == T_OBJ) return PyValue.ofBool(a[0].objAttrs != null && a[0].objAttrs.containsKey(a[1].repr()));
+            return PyValue.ofBool(false);
+        }
+        if (name.equals("getattr")) {
+            PyValue[] a = evalArgVals(argStr, scope);
+            if (a.length < 2) return PyValue.none();
+            if (a[0].type == T_OBJ && a[0].objAttrs != null) {
+                PyValue v = (PyValue)a[0].objAttrs.get(a[1].repr());
+                if (v != null) return v;
+            }
+            return a.length > 2 ? a[2] : PyValue.none();
+        }
+
+        // chr(), ord()
+        if (name.equals("chr"))   { PyValue[] a = evalArgVals(argStr, scope); if(a.length==0) return PyValue.ofStr(""); return PyValue.ofStr(String.valueOf((char)toInt(a[0]))); }
+        if (name.equals("ord"))   { PyValue[] a = evalArgVals(argStr, scope); if(a.length==0) return PyValue.ofInt(0); String s=a[0].type==T_STR?a[0].sVal:""; return PyValue.ofInt(s.length()>0?s.charAt(0):0); }
+
+        // hex(), bin(), oct()
+        if (name.equals("hex"))   { PyValue[] a = evalArgVals(argStr, scope); if(a.length==0) return PyValue.ofStr("0x0"); return PyValue.ofStr("0x"+longToHex(toInt(a[0]))); }
+        if (name.equals("bin"))   { PyValue[] a = evalArgVals(argStr, scope); if(a.length==0) return PyValue.ofStr("0b0"); long v=toInt(a[0]); return PyValue.ofStr("0b"+longToBin(v)); }
+
+        // math functions (either as math.X or just X after import math)
+        String mname = name;
+        if (name.startsWith("math.")) mname = name.substring(5);
+        if (mathImported || name.startsWith("math.")) {
+            PyValue[] a = argStr.length() > 0 ? evalArgVals(argStr, scope) : new PyValue[0];
+            double d = a.length > 0 ? toDouble(a[0]) : 0;
+            if (mname.equals("sqrt"))   return PyValue.ofFloat(Math.sqrt(d));
+            if (mname.equals("floor"))  return PyValue.ofInt((long)Math.floor(d));
+            if (mname.equals("ceil"))   return PyValue.ofInt((long)Math.ceil(d));
+            if (mname.equals("abs"))    return d < 0 ? PyValue.ofFloat(-d) : PyValue.ofFloat(d);
+            if (mname.equals("sin"))    return PyValue.ofFloat(Math.sin(d));
+            if (mname.equals("cos"))    return PyValue.ofFloat(Math.cos(d));
+            if (mname.equals("tan"))    return PyValue.ofFloat(Math.tan(d));
+            if (mname.equals("log"))    { double base = a.length>1?toDouble(a[1]):2.718281828459045; return PyValue.ofFloat(logD(d)/logD(base)); }
+            if (mname.equals("log10"))  return PyValue.ofFloat(logD(d)/logD(10));
+            if (mname.equals("log2"))   return PyValue.ofFloat(logD(d)/logD(2));
+            if (mname.equals("exp"))    return PyValue.ofFloat(expD(d));
+            if (mname.equals("pow"))    { double exp=a.length>1?toDouble(a[1]):1; return PyValue.ofFloat(powD(d,exp)); }
+            if (mname.equals("pi"))     return PyValue.ofFloat(Math.PI);
+            if (mname.equals("e"))      return PyValue.ofFloat(Math.E);
+            if (mname.equals("radians"))return PyValue.ofFloat(d * Math.PI / 180.0);
+            if (mname.equals("degrees"))return PyValue.ofFloat(d * 180.0 / Math.PI);
+            if (mname.equals("fabs"))   return PyValue.ofFloat(Math.abs(d));
+            if (mname.equals("gcd"))    { if(a.length<2)return PyValue.ofInt(0); long x=(long)Math.abs(toInt(a[0])),y=(long)Math.abs(toInt(a[1])); while(y!=0){long t=y;y=x%y;x=t;} return PyValue.ofInt(x); }
+            if (mname.equals("factorial")) { long n=(long)toInt(a[0]); if(n<0)throw new RuntimeException("ValueError: factorial of negative"); long r=1; for(long i=2;i<=n;i++) r*=i; return PyValue.ofInt(r); }
+            if (mname.equals("isnan"))  return PyValue.ofBool(Double.isNaN(d));
+            if (mname.equals("isinf"))  return PyValue.ofBool(Double.isInfinite(d));
+        }
+
+        // JSR-75 file bridge
+        if (fileManager != null) {
+            if (name.equals("file_write")) {
+                PyValue[] a = evalArgVals(argStr, scope);
+                String fn = a.length > 0 ? a[0].repr() : "script.py";
+                String content = a.length > 1 ? a[1].repr() : "";
+                return PyValue.ofStr(fileManager.writeFile(fn, content));
+            }
+            if (name.equals("file_read")) {
+                PyValue[] a = evalArgVals(argStr, scope);
+                String fn = a.length > 0 ? a[0].repr() : "";
+                return PyValue.ofStr(fileManager.readFile(fn));
+            }
+            if (name.equals("file_list")) {
+                String[] files = fileManager.listPyFiles();
+                Vector v = new Vector();
+                for (int i=0;i<files.length;i++) v.addElement(PyValue.ofStr(files[i]));
+                return PyValue.ofList(v);
+            }
+            if (name.equals("file_exists")) {
+                PyValue[] a = evalArgVals(argStr, scope);
+                String fn = a.length > 0 ? a[0].repr() : "";
+                return PyValue.ofBool(fileManager.fileExists(fn));
+            }
+            if (name.equals("file_delete")) {
+                PyValue[] a = evalArgVals(argStr, scope);
+                String fn = a.length > 0 ? a[0].repr() : "";
+                return PyValue.ofStr(fileManager.deleteFile(fn));
+            }
+            if (name.equals("file_append")) {
+                PyValue[] a = evalArgVals(argStr, scope);
+                String fn = a.length > 0 ? a[0].repr() : "";
+                String ln = a.length > 1 ? a[1].repr() : "";
+                return PyValue.ofStr(fileManager.appendToFile(fn, ln));
+            }
+            if (name.equals("storage_info")) {
+                return PyValue.ofStr(fileManager.getStorageInfo());
+            }
+        }
+
+        return null; // not a builtin
+    }
+
+    // -- List/Dict literals ------------------------------------------------
+    private PyValue evalList(String expr, Scope scope) {
+        String inner = expr.substring(1, expr.length()-1).trim();
+        Vector v = new Vector();
+        if (inner.length() == 0) return PyValue.ofList(v);
+        String[] parts = splitByComma(inner);
+        for (int i = 0; i < parts.length; i++) {
+            String p = parts[i].trim();
+            if (p.length() > 0) v.addElement(evalExpr(p, scope));
+        }
+        return PyValue.ofList(v);
+    }
+
+    private PyValue evalDict(String expr, Scope scope) {
+        String inner = expr.substring(1, expr.length()-1).trim();
+        Hashtable h = new Hashtable();
+        if (inner.length() == 0) return PyValue.ofDict(h);
+        String[] parts = splitByComma(inner);
+        for (int i = 0; i < parts.length; i++) {
+            String p = parts[i].trim();
+            int colon = findColonOutside(p);
+            if (colon < 0) continue;
+            String k = evalExpr(p.substring(0, colon).trim(), scope).repr();
+            PyValue val = evalExpr(p.substring(colon+1).trim(), scope);
+            h.put(k, val);
+        }
+        return PyValue.ofDict(h);
+    }
+
+    private int findColonOutside(String s) {
+        int depth = 0; boolean inStr = false; char sc = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (inStr) { if (c == '\\') { i++; continue; } if (c == sc) inStr = false; continue; }
+            if (c == '\'' || c == '"') { inStr = true; sc = c; continue; }
+            if (c == '(' || c == '[' || c == '{') depth++;
+            else if (c == ')' || c == ']' || c == '}') depth--;
+            else if (depth == 0 && c == ':') return i;
+        }
+        return -1;
+    }
+
+    // -- Utility: arg parsing ----------------------------------------------
+    private PyValue[] evalArgVals(String argStr, Scope scope) {
+        argStr = argStr.trim();
+        if (argStr.length() == 0) return new PyValue[0];
+        String[] parts = splitByComma(argStr);
+        Vector v = new Vector();
+        for (int i = 0; i < parts.length; i++) {
+            String p = parts[i].trim();
+            if (p.length() == 0) continue;
+            // skip keyword args like sep=, end= for positional list
+            if (p.indexOf('=') > 0 && !p.startsWith("'") && !p.startsWith("\"") && !p.startsWith("-")) {
+                int eq = p.indexOf('=');
+                String key = p.substring(0, eq).trim();
+                // if key is an identifier (no spaces, no operators), skip as keyword
+                boolean isKW = true;
+                for (int j = 0; j < key.length(); j++) {
+                    char c = key.charAt(j);
+                    if (!Character.isDigit(c) && !isLetter(c) && c != '_') { isKW = false; break; }
+                }
+                if (isKW) continue;
+            }
+            v.addElement(evalExpr(p, scope));
+        }
+        PyValue[] arr = new PyValue[v.size()];
+        for (int i = 0; i < arr.length; i++) arr[i] = (PyValue) v.elementAt(i);
         return arr;
     }
 
-    private int getIndent(String line) {
-        int count = 0;
-        for (int i=0;i<line.length();i++) {
-            if (line.charAt(i)==' ') count++;
-            else if (line.charAt(i)=='\t') count+=4;
-            else break;
+    private String[] evalArgs(String argStr, Scope scope) {
+        PyValue[] vals = evalArgVals(argStr, scope);
+        String[] result = new String[vals.length];
+        for (int i = 0; i < vals.length; i++) result[i] = vals[i].repr();
+        return result;
+    }
+
+    private String[] splitByComma(String s) {
+        Vector v = new Vector();
+        int depth = 0, start = 0;
+        boolean inStr = false; char sc = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (inStr) { if (c == '\\') { i++; continue; } if (c == sc) inStr = false; continue; }
+            if (c == '\'' || c == '"') { inStr = true; sc = c; continue; }
+            if (c == '(' || c == '[' || c == '{') depth++;
+            else if (c == ')' || c == ']' || c == '}') depth--;
+            else if (depth == 0 && c == ',') { v.addElement(s.substring(start, i)); start = i+1; }
         }
+        v.addElement(s.substring(start));
+        String[] arr = new String[v.size()];
+        for (int i = 0; i < arr.length; i++) arr[i] = (String) v.elementAt(i);
+        return arr;
+    }
+
+    private int matchingClose(String s, int open) {
+        char openC = s.charAt(open);
+        char closeC = openC == '(' ? ')' : openC == '[' ? ']' : '}';
+        int depth = 1;
+        boolean inStr = false; char sc = 0;
+        for (int i = open+1; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (inStr) { if (c == '\\') { i++; continue; } if (c == sc) inStr = false; continue; }
+            if (c == '\'' || c == '"') { inStr = true; sc = c; continue; }
+            if (c == openC) depth++;
+            else if (c == closeC) { if (--depth == 0) return i; }
+        }
+        return -1;
+    }
+
+    // -- Numeric helpers ---------------------------------------------------
+    private long toInt(PyValue v) {
+        switch (v.type) {
+            case T_INT:   return v.iVal;
+            case T_FLOAT: return (long) v.dVal;
+            case T_BOOL:  return v.bVal ? 1 : 0;
+            case T_STR:   try { return Long.parseLong(v.sVal.trim()); } catch (Exception e) { return 0; }
+            default: return 0;
+        }
+    }
+
+    private double toDouble(PyValue v) {
+        switch (v.type) {
+            case T_INT:   return (double) v.iVal;
+            case T_FLOAT: return v.dVal;
+            case T_BOOL:  return v.bVal ? 1.0 : 0.0;
+            case T_STR:   try { return Double.parseDouble(v.sVal.trim()); } catch (Exception e) { return 0; }
+            default: return 0;
+        }
+    }
+
+    private boolean isInteger(String s) {
+        if (s.length() == 0) return false;
+        int i = (s.charAt(0) == '-') ? 1 : 0;
+        if (i == s.length()) return false;
+        for (; i < s.length(); i++) if (!Character.isDigit(s.charAt(i))) return false;
+        return true;
+    }
+
+    private boolean isFloat(String s) {
+        try { Double.parseDouble(s); return true; } catch (Exception e) { return false; }
+    }
+
+    // -- String helpers ----------------------------------------------------
+    private String unescapeStr(String s) {
+        StringBuffer sb = new StringBuffer();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\\' && i+1 < s.length()) {
+                char n = s.charAt(i+1);
+                switch (n) {
+                    case 'n': sb.append('\n'); i++; break;
+                    case 't': sb.append('\t'); i++; break;
+                    case 'r': sb.append('\r'); i++; break;
+                    case '\\': sb.append('\\'); i++; break;
+                    case '\'': sb.append('\''); i++; break;
+                    case '"':  sb.append('"');  i++; break;
+                    default:   sb.append(c); break;
+                }
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private String replaceAll(String src, String find, String replace) {
+        if (find.length() == 0) return src;
+        StringBuffer sb = new StringBuffer();
+        int idx, start = 0;
+        while ((idx = src.indexOf(find, start)) >= 0) {
+            sb.append(src.substring(start, idx)).append(replace);
+            start = idx + find.length();
+        }
+        sb.append(src.substring(start));
+        return sb.toString();
+    }
+
+    private int countOccurrences(String src, String sub) {
+        if (sub.length() == 0) return 0;
+        int count = 0, idx = 0;
+        while ((idx = src.indexOf(sub, idx)) >= 0) { count++; idx += sub.length(); }
         return count;
     }
 
-    private int findBlockEnd(String[] lines, int start, int end) {
-        int base = getIndent(lines[start]);
-        for (int i=start+1;i<end;i++) {
-            String t = lines[i].trim();
-            if (t.length()==0 || t.startsWith("#")) continue;
-            if (getIndent(lines[i]) <= base) return i;
-        }
-        return end;
+    private String[] splitWS(String s) {
+        return splitWS(s);
     }
 
-    private int skipBlock(String[] lines, int start, int end) {
-        return findBlockEnd(lines, start, end);
+    private String lstrip(String s) {
+        int i = 0;
+        while (i < s.length() && (s.charAt(i) == ' ' || s.charAt(i) == '\t' || s.charAt(i) == '\n' || s.charAt(i) == '\r')) i++;
+        return s.substring(i);
     }
 
-    private Object lookupVar(String name, Hashtable scope) {
-        if (scope.containsKey(name))        return scope.get(name);
-        if (globalScope.containsKey(name))  return globalScope.get(name);
-        if (name.equals("True"))   return Boolean.TRUE;
-        if (name.equals("False"))  return Boolean.FALSE;
-        if (name.equals("None"))   return "None";
-        if (name.equals("math") && mathImported) return "math";
-        if (name.equals("math.pi") && mathImported) return new Double(Math.PI);
-        if (name.equals("math.e")  && mathImported) return new Double(Math.E);
-        return "NameError:" + name;
+    private String rstrip(String s) {
+        int i = s.length();
+        while (i > 0 && (s.charAt(i-1) == ' ' || s.charAt(i-1) == '\t' || s.charAt(i-1) == '\n' || s.charAt(i-1) == '\r')) i--;
+        return s.substring(0, i);
     }
 
-    private Vector evalList(String expr, Hashtable scope) throws PythonException {
-        String inner = expr.substring(1, expr.length()-1).trim();
-        Vector v = new Vector();
-        if (inner.length()==0) return v;
-        if (inner.indexOf(" for ") >= 0 && inner.indexOf(" in ") >= 0) return evalListComp(inner, scope);
-        String[] items = splitComma(inner);
-        for (int i=0;i<items.length;i++) v.addElement(evalExpr(items[i].trim(), scope));
-        return v;
-    }
-
-    private Vector evalListComp(String expr, Hashtable scope) throws PythonException {
-        int    forIdx  = expr.indexOf(" for ");
-        String mapExpr = expr.substring(0, forIdx).trim();
-        String rest    = expr.substring(forIdx+5).trim();
-        int    inIdx   = rest.indexOf(" in ");
-        if (inIdx < 0) return new Vector();
-        String varName = rest.substring(0, inIdx).trim();
-        String iterStr = rest.substring(inIdx+4).trim();
-        String cond    = null;
-        int    ifIdx   = iterStr.indexOf(" if ");
-        if (ifIdx >= 0) { cond = iterStr.substring(ifIdx+4).trim(); iterStr = iterStr.substring(0, ifIdx).trim(); }
-        Object iterObj = evalExpr(iterStr, scope);
-        Vector items   = toIterable(iterObj, scope);
-        Vector result  = new Vector();
-        Hashtable compScope = copyScope(scope);
-        for (int i=0;i<items.size();i++) {
-            compScope.put(varName, items.elementAt(i));
-            if (cond != null && !evalBool(cond, compScope)) continue;
-            result.addElement(evalExpr(mapExpr, compScope));
-        }
-        return result;
-    }
-
-    private Vector evalTuple(String inner, Hashtable scope) throws PythonException {
-        Vector v = new Vector(); String[] parts = splitComma(inner);
-        for (int i=0;i<parts.length;i++) { String p=parts[i].trim(); if(p.length()>0) v.addElement(evalExpr(p,scope)); }
-        return v;
-    }
-
-    private Vector toIterable(Object obj, Hashtable scope) {
-        if (obj instanceof Vector) return (Vector) obj;
-        if (obj instanceof String) {
-            Vector v = new Vector(); String s=(String)obj;
-            for (int i=0;i<s.length();i++) v.addElement(String.valueOf(s.charAt(i)));
-            return v;
-        }
-        return new Vector();
-    }
-
-    private String[] splitComma(String s) {
-        Vector parts = new Vector(); int start=0,depth=0;
-        boolean inStr=false; char strChar=0;
-        for (int i=0;i<=s.length();i++) {
-            if (i==s.length()) { parts.addElement(s.substring(start).trim()); break; }
-            char c=s.charAt(i);
-            if (!inStr&&(c=='\''||c=='"')) { inStr=true; strChar=c; }
-            else if (inStr&&c==strChar) { inStr=false; }
-            if (!inStr) {
-                if (c=='('||c=='['||c=='{') depth++;
-                else if (c==')'||c==']'||c=='}') depth--;
-                else if (c==','&&depth==0) { parts.addElement(s.substring(start,i).trim()); start=i+1; }
-            }
-        }
-        String[] arr=new String[parts.size()];
-        for (int i=0;i<arr.length;i++) arr[i]=(String)parts.elementAt(i);
+    private PyValue[] listToArray(Vector v) {
+        PyValue[] arr = new PyValue[v.size()];
+        for (int i=0;i<arr.length;i++) arr[i]=(PyValue)v.elementAt(i);
         return arr;
     }
 
-    private Hashtable copyScope(Hashtable src) {
-        Hashtable copy = new Hashtable();
-        java.util.Enumeration keys = src.keys();
-        while (keys.hasMoreElements()) { Object k=keys.nextElement(); copy.put(k,src.get(k)); }
-        return copy;
-    }
+    // ── CLDC 1.1 math/string helpers ──────────────────────────────────────
 
-    private String objToString(Object o) {
-        if (o==null)            return "None";
-        if (o instanceof Boolean) return ((Boolean)o).booleanValue()?"True":"False";
-        if (o instanceof Vector)  return vectorToString((Vector)o);
-        if (o instanceof Double) {
-            double d=((Double)o).doubleValue();
-            if (d==(long)d && !Double.isInfinite(d)) return String.valueOf((long)d)+".0";
-            return String.valueOf(d);
-        }
-        return String.valueOf(o);
-    }
-
-    private String vectorToString(Vector v) {
-        StringBuffer sb=new StringBuffer("[");
-        for (int i=0;i<v.size();i++) {
-            if (i>0) sb.append(", ");
-            Object item=v.elementAt(i);
-            if (item instanceof String&&!item.equals("None")&&!item.equals("True")&&!item.equals("False"))
-                sb.append("'").append(item).append("'");
-            else sb.append(objToString(item));
-        }
-        sb.append("]"); return sb.toString();
-    }
-
-    private double toDouble(Object o) {
-        if (o instanceof Integer) return ((Integer)o).doubleValue();
-        if (o instanceof Double)  return ((Double)o).doubleValue();
-        if (o instanceof Boolean) return ((Boolean)o).booleanValue()?1:0;
-        try { return Double.parseDouble(objToString(o)); } catch (Exception e) { return 0; }
-    }
-    private double toDoubleSafe(Object o) { return toDouble(o); }
-    private int    toInt(Object o) {
-        if (o instanceof Integer) return ((Integer)o).intValue();
-        if (o instanceof Double)  return (int)((Double)o).doubleValue();
-        if (o instanceof Boolean) return ((Boolean)o).booleanValue()?1:0;
-        try { return Integer.parseInt(objToString(o).trim()); } catch (Exception e) { return 0; }
-    }
-    private boolean isIntLike(Object o) { return o instanceof Integer || o instanceof Boolean; }
-    private boolean isInteger(String s) {
-        if (s==null||s.length()==0) return false;
-        int st=s.charAt(0)=='-'?1:0; if(st>=s.length()) return false;
-        for (int i=st;i<s.length();i++) if(!Character.isDigit(s.charAt(i))) return false;
-        return true;
-    }
-    private boolean isFloat(String s) {
-        try { Double.parseDouble(s); return s.indexOf(".") >= 0; } catch (Exception e) { return false; }
-    }
-    private boolean isNumber(String s) { return isInteger(s)||isFloat(s); }
-    private int    parseInt(String s) { try { return Integer.parseInt(s.trim()); } catch (Exception e) { return 0; } }
-    private double parseDouble(String s) { try { return Double.parseDouble(s.trim()); } catch (Exception e) { return 0; } }
-
-    private Vector splitString(String s, String sep) {
-        Vector v=new Vector();
-        if (sep.equals(" ")) {
-            String[] parts=splitWhitespace(s); for(int i=0;i<parts.length;i++) v.addElement(parts[i]);
-        } else {
-            int start=0,idx; while((idx=s.indexOf(sep,start))>=0) { v.addElement(s.substring(start,idx)); start=idx+sep.length(); }
-            v.addElement(s.substring(start));
-        }
-        return v;
-    }
-    private String[] splitWhitespace(String s) {
-        s=s.trim(); if(s.length()==0) return new String[0];
-        Vector v=new Vector(); int start=0;
-        for (int i=0;i<=s.length();i++) {
-            if (i==s.length()||s.charAt(i)==' '||s.charAt(i)=='\t') {
-                if(i>start) v.addElement(s.substring(start,i)); start=i+1;
-            }
-        }
-        String[] arr=new String[v.size()]; for(int i=0;i<arr.length;i++) arr[i]=(String)v.elementAt(i); return arr;
-    }
-    private String joinVector(Vector v, String sep) {
-        StringBuffer sb=new StringBuffer();
-        for (int i=0;i<v.size();i++) { if(i>0) sb.append(sep); sb.append(objToString(v.elementAt(i))); }
-        return sb.toString();
-    }
-    private String replaceAll(String s, String from, String to) {
-        if(from.length()==0) return s;
-        StringBuffer sb=new StringBuffer(); int start=0,idx;
-        while((idx=s.indexOf(from,start))>=0) { sb.append(s.substring(start,idx)).append(to); start=idx+from.length(); }
-        sb.append(s.substring(start)); return sb.toString();
-    }
-    private int countOccurrences(String s, String sub) {
-        if(sub.length()==0) return s.length()+1;
-        int count=0,idx=0; while((idx=s.indexOf(sub,idx))>=0) { count++; idx+=sub.length(); } return count;
-    }
-    private String lstrip(String s) { int i=0; while(i<s.length()&&s.charAt(i)==' ') i++; return s.substring(i); }
-    private String rstrip(String s) { int i=s.length()-1; while(i>=0&&s.charAt(i)==' ') i--; return s.substring(0,i+1); }
-    private boolean isDigits(String s) {
-        for(int i=0;i<s.length();i++) if(!Character.isDigit(s.charAt(i))) return false; return s.length()>0;
-    }
-    private boolean isAlpha(String s) {
-        for(int i=0;i<s.length();i++) { char c=s.charAt(i); if(!Character.isLowerCase(c)&&!Character.isUpperCase(c)) return false; }
-        return s.length()>0;
-    }
-    private void sortVector(Vector v) {
-        for(int i=0;i<v.size()-1;i++) for(int j=0;j<v.size()-i-1;j++) {
-            if(compare(v.elementAt(j),v.elementAt(j+1))>0) {
-                Object tmp=v.elementAt(j); v.setElementAt(v.elementAt(j+1),j); v.setElementAt(tmp,j+1);
-            }
-        }
-    }
-    private void reverseVector(Vector v) {
-        for(int i=0,j=v.size()-1;i<j;i++,j--) {
-            Object tmp=v.elementAt(i); v.setElementAt(v.elementAt(j),i); v.setElementAt(tmp,j);
-        }
-    }
-
-    // ── CLDC 1.1 math helpers (Math.pow / Math.log absent in CLDC 1.1) ──────
-    /**
-     * Math.pow substitute for CLDC 1.1.
-     * Uses exp(b * ln(a)) identity; handles integer exponents fast via loop.
-     */
-    private double mathPow(double base, double exp) {
+    /** Math.pow replacement for CLDC 1.1 */
+    private double powD(double base, double exp) {
         if (exp == 0) return 1;
-        if (base == 0) return 0;
-        // Integer exponent: fast path via repeated multiplication
-        if (exp == (long) exp && exp >= 0 && exp <= 100) {
-            double result = 1;
-            int n = (int) exp;
-            double b = base;
-            for (int i = 0; i < n; i++) result *= b;
-            return result;
+        if (exp < 0)  return 1.0 / powD(base, -exp);
+        long e = (long) exp;
+        if (e == exp) {
+            double r = 1;
+            for (long i = 0; i < e; i++) r *= base;
+            return r;
         }
-        if (exp == (long) exp && exp < 0 && exp >= -100) {
-            return 1.0 / mathPow(base, -exp);
-        }
-        // General case: exp(b * ln(a))
-        if (base < 0) return Double.NaN;
-        return mathExp(exp * mathLog(base));
+        // fractional exponent via exp(exp * ln(base))
+        return expD(exp * logD(base));
     }
 
-    /**
-     * Math.log (natural log) substitute for CLDC 1.1.
-     * Uses the identity: ln(x) = 2 * atanh((x-1)/(x+1)) via Taylor series.
-     */
-    private double mathLog(double x) {
+    /** Math.exp replacement (Taylor series, good for |x| < 100) */
+    private double expD(double x) {
+        if (x == 0) return 1.0;
+        if (x < 0)  return 1.0 / expD(-x);
+        // range reduction: e^x = (e^(x/2))^2
+        if (x > 1) { double h = expD(x / 2); return h * h; }
+        // Taylor: 1 + x + x^2/2! + ...
+        double sum = 1, term = 1;
+        for (int i = 1; i <= 30; i++) {
+            term *= x / i;
+            sum  += term;
+            if (term < 1e-15) break;
+        }
+        return sum;
+    }
+
+    /** Math.log (natural) replacement */
+    private double logD(double x) {
         if (x <= 0) return Double.NaN;
         if (x == 1) return 0;
-        // Range reduction: ln(x) = ln(m * 2^k) = ln(m) + k*ln(2)
-        // Bring x into [0.5, 1.5] for fast convergence
-        double ln2 = 0.6931471805599453;
-        int k = 0;
-        while (x > 1.5) { x /= 2; k++; }
-        while (x < 0.5) { x *= 2; k--; }
-        // ln(x) around 1: use series ln(x) = (x-1) - (x-1)^2/2 + ...
-        double t = x - 1;
-        double result = 0, term = t;
-        for (int i = 1; i <= 40; i++) {
-            result += term / i;
-            term *= -t;
+        // ln(x) = 2*arctanh((x-1)/(x+1))
+        double y = (x - 1.0) / (x + 1.0);
+        double y2 = y * y, sum = 0, term = y;
+        for (int n = 0; n < 50; n++) {
+            sum  += term / (2*n + 1);
+            term *= y2;
+            if (term < 1e-15) break;
         }
-        return result + k * ln2;
+        return 2 * sum;
     }
 
-    /** Math.exp substitute (e^x) used internally by mathPow. */
-    private double mathExp(double x) {
-        if (x == 0) return 1;
-        // Taylor series: e^x = sum x^n/n!
-        double result = 1, term = 1;
-        for (int i = 1; i <= 50; i++) {
-            term *= x / i;
-            result += term;
-            if (term < 1e-15 && term > -1e-15) break;
+    /** Long.toHexString replacement */
+    private String longToHex(long v) {
+        if (v == 0) return "0";
+        boolean neg = v < 0;
+        if (neg) v = -v;
+        StringBuffer sb = new StringBuffer();
+        while (v > 0) {
+            int d = (int)(v & 0xF);
+            sb.insert(0, d < 10 ? (char)('0'+d) : (char)('a'+(d-10)));
+            v >>>= 4;
         }
-        return result;
+        if (neg) sb.insert(0, '-');
+        return sb.toString();
     }
 
-    // ── Inner exception class ──────────────────────────────────────────────
-    private static class PythonException extends Exception {
-        public PythonException(String msg) { super(msg); }
+    /** Long.toBinaryString replacement */
+    private String longToBin(long v) {
+        if (v == 0) return "0";
+        boolean neg = v < 0;
+        if (neg) v = -v;
+        StringBuffer sb = new StringBuffer();
+        while (v > 0) { sb.insert(0, (char)('0' + (int)(v & 1))); v >>= 1; }
+        if (neg) sb.insert(0, '-');
+        return sb.toString();
+    }
+
+    /** Character.isLetter replacement (CLDC 1.1 has isUpperCase/isLowerCase) */
+    private boolean isLetter(char c) {
+        return Character.isUpperCase(c) || Character.isLowerCase(c);
+    }
+
+
+    // CLDC 1.1 compatible split helper
+    private String[] splitStr(String s, String delim) {
+        java.util.Vector v = new java.util.Vector();
+        int start = 0, dlen = delim.length();
+        int idx;
+        while ((idx = s.indexOf(delim, start)) >= 0) {
+            v.addElement(s.substring(start, idx));
+            start = idx + dlen;
+        }
+        v.addElement(s.substring(start));
+        String[] arr = new String[v.size()];
+        for (int i = 0; i < arr.length; i++) arr[i] = (String) v.elementAt(i);
+        return arr;
+    }
+
+    private String[] splitStr(String s, String delim, int limit) {
+        if (limit < 0) return splitStr(s, delim);
+        java.util.Vector v = new java.util.Vector();
+        int start = 0, dlen = delim.length();
+        int idx;
+        while (v.size() < limit - 1 && (idx = s.indexOf(delim, start)) >= 0) {
+            v.addElement(s.substring(start, idx));
+            start = idx + dlen;
+        }
+        v.addElement(s.substring(start));
+        String[] arr = new String[v.size()];
+        for (int i = 0; i < arr.length; i++) arr[i] = (String) v.elementAt(i);
+        return arr;
     }
 }

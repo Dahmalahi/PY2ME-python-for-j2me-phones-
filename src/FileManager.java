@@ -268,6 +268,25 @@ public class FileManager {
         }
     }
 
+
+    // ── Set custom user-defined path ──────────────────────────────────────
+    /**
+     * Override the auto-detected base directory with a user-supplied path.
+     * The path should be a valid JSR-75 URL, e.g. "file:///SDCard/MyPython/"
+     * or a bare path like "/SDCard/MyPython/" which will be auto-prefixed.
+     */
+    public void setCustomPath(String path) {
+        if (path == null || path.length() == 0) return;
+        // Normalise: ensure file:/// prefix and trailing /
+        if (!path.startsWith("file:///")) {
+            if (path.startsWith("/")) path = "file://" + path;
+            else                      path = "file:///" + path;
+        }
+        if (!path.endsWith("/")) path = path + "/";
+        ensureDir(path);
+        baseDir = path;
+    }
+
     // ── Getters ───────────────────────────────────────────────────────────
     public String getBaseDir()       { return baseDir; }
     public boolean isAvailable()     { return baseDir != null; }
