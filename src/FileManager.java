@@ -1,306 +1,666 @@
-import java.io.*;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.Enumeration;
 import java.util.Vector;
-import javax.microedition.io.*;
-import javax.microedition.io.file.*;
+import javax.microedition.io.Connector;
+import javax.microedition.io.file.FileConnection;
+import javax.microedition.io.file.FileSystemRegistry;
+import javax.microedition.rms.RecordStore;
 
 /**
- * FileManager – JSR-75 FileConnection API wrapper.
+ * JSR-75 file system layer of the runtime.
  *
- * Handles:
- *  - Root discovery (card, phone storage)
- *  - Writing .py scripts to device storage
- *  - Reading .py scripts back
- *  - Listing available .py files
- *  - Append mode for log output
+ * Storage folder: no longer hard-coded. It is auto-detected on first run
+ * (memory card preferred), but the user can set ANY folder, e.g.
+ * "file:///e:/py2me/" or just "e:/py2me", from the Storage folder screen or
+ * from a script (fs_set_root). The choice is remembered in the RMS.
  *
- * Falls back gracefully if JSR-75 is not available at runtime.
- *
- * MIDP 2.0 / CLDC 1.1 compatible – no generics, no enhanced-for.
+ * Names given to the API:
+ *   - relative ("game/save.txt")      -> inside the storage folder
+ *   - absolute ("file:///e:/music/a.mid", "e:/music/a.mid", "/e:/x")
+ *                                      -> anywhere on any memory (SD card, phone)
+ * Relative names may not contain "..". Text functions (readFile, writeFile ...)
+ * add ".py" when writing a relative name that has no extension (reading,
+ * deleting and testing take the exact name first); the byte / directory
+ * functions use the name exactly as given.
  */
-public class FileManager {
+public class FileManager implements PythonInterpreter.FileManager {
 
-    /** Best root found on startup (e.g. "file:///SDCard/Python/" ) */
-    private String baseDir = null;
-
-    private static final String SUB_DIR  = "Python/";
+    private static final String RMS_STORE = "py2me_fs";
+    private static final String DEFAULT_SUB = "Python/";
     private static final String ENCODING = "UTF-8";
+    private static final String ROOTS_URL = "file:///";
+    private static final int MAX_READ = 6 * 1024 * 1024;
 
-    // ── Constructor ────────────────────────────────────────────────────────
+    private String baseDir;          // always ends with '/', null = no usable storage
+
     public FileManager() {
-        baseDir = detectBaseDir();
+        String saved = loadSavedRoot();
+        if (saved != null) {
+            baseDir = saved;
+            mkdirs(saved);                       // best effort (card may be absent right now)
+        } else {
+            baseDir = detectBaseDir();
+        }
     }
 
-    // ── Root detection ─────────────────────────────────────────────────────
-    /**
-     * Walk file system roots and pick the best candidate.
-     * Priority: external card > phone memory.
-     */
+    public boolean isAvailable() { return baseDir != null; }
+
+    public String getBaseDir() { return baseDir; }
+
+    // ======================================================================
+    // Storage folder (configurable)
+    // ======================================================================
+
+    /** Makes `raw` the storage folder ("e:/py2me", "file:///e:/py2me/" ...). Returns a message. */
+    public String setBaseDir(String raw) {
+        String url = normalizeDir(raw);
+        if (url == null || url.equals(ROOTS_URL)) return "Error: invalid folder. Example: file:///e:/py2me/";
+        String err = mkdirs(url);
+        if (err != null) return err;
+        FileConnection fc = null;
+        try {
+            fc = (FileConnection) Connector.open(url, Connector.READ);
+            if (!fc.exists() || !fc.isDirectory()) return "Error: not a folder: " + url;
+        } catch (Throwable e) {
+            return "Error: cannot open " + url + " (" + e.getMessage() + ")";
+        } finally {
+            close(fc);
+        }
+        baseDir = url;
+        saveRoot(url);
+        return "Storage folder: " + url;
+    }
+
+    /** Forgets the saved folder and picks the default again (memory card preferred). */
+    public String autoDetect() {
+        saveRoot("");
+        baseDir = detectBaseDir();
+        return baseDir != null ? "Storage folder: " + baseDir : "Error: no file system found.";
+    }
+
+    /** All file system roots of the phone as URLs ("file:///e:/"). */
+    public String[] listRoots() {
+        Vector v = new Vector();
+        try {
+            Enumeration roots = FileSystemRegistry.listRoots();
+            while (roots.hasMoreElements()) v.addElement(ROOTS_URL + roots.nextElement());
+        } catch (Throwable e) {
+            ignore(e);                           // JSR-75 missing
+        }
+        return toArray(v);
+    }
+
     private String detectBaseDir() {
         try {
-            java.util.Enumeration roots = FileSystemRegistry.listRoots();
+            Enumeration roots = FileSystemRegistry.listRoots();
             String phoneRoot = null;
-            String cardRoot  = null;
-
+            String cardRoot = null;
             while (roots.hasMoreElements()) {
                 String root = (String) roots.nextElement();
-                // Common card root patterns
-                if (root.indexOf("Card")  >= 0 ||
-                    root.indexOf("card")  >= 0 ||
-                    root.indexOf("mmc")   >= 0 ||
-                    root.indexOf("SD")    >= 0 ||
-                    root.indexOf("External") >= 0) {
+                String low = root.toLowerCase();
+                if (low.indexOf("card") >= 0 || low.indexOf("mmc") >= 0 || low.indexOf("sd") >= 0
+                        || low.indexOf("external") >= 0 || low.startsWith("e:")) {
                     cardRoot = root;
-                } else {
+                } else if (phoneRoot == null) {
                     phoneRoot = root;
                 }
             }
-
             String chosen = (cardRoot != null) ? cardRoot : phoneRoot;
             if (chosen == null) return null;
-
-            String dir = "file:///" + chosen + SUB_DIR;
-            ensureDir(dir);
+            if (!chosen.endsWith("/")) chosen = chosen + "/";
+            String dir = ROOTS_URL + chosen + DEFAULT_SUB;
+            mkdirs(dir);
             return dir;
+        } catch (Throwable e) {
+            return null;                         // JSR-75 missing or permission denied
+        }
+    }
 
+    private String loadSavedRoot() {
+        RecordStore rs = null;
+        try {
+            rs = RecordStore.openRecordStore(RMS_STORE, false);
+            if (rs.getNumRecords() == 0) return null;
+            String s = new String(rs.getRecord(1), ENCODING);
+            return normalizeDir(s);              // null when empty / invalid
+        } catch (Throwable e) {
+            return null;
+        } finally {
+            if (rs != null) try { rs.closeRecordStore(); } catch (Exception e) { ignore(e); }
+        }
+    }
+
+    private void saveRoot(String url) {
+        RecordStore rs = null;
+        try {
+            rs = RecordStore.openRecordStore(RMS_STORE, true);
+            byte[] data = url.getBytes(ENCODING);
+            if (rs.getNumRecords() == 0) rs.addRecord(data, 0, data.length);
+            else rs.setRecord(1, data, 0, data.length);
+        } catch (Throwable e) {
+            ignore(e);                           // will not persist, still works this session
+        } finally {
+            if (rs != null) try { rs.closeRecordStore(); } catch (Exception e) { ignore(e); }
+        }
+    }
+
+    // ======================================================================
+    // Names -> URLs
+    // ======================================================================
+
+    /** "e:/py2me" -> "file:///e:/py2me/". Null for empty or unsafe input. */
+    public static String normalizeDir(String raw) {
+        String u = normalizeAbs(raw);
+        if (u == null) return null;
+        return u.endsWith("/") ? u : u + "/";
+    }
+
+    /** Absolute form "file:///..." of anything that looks absolute; collapses "//". Null if unsafe. */
+    private static String normalizeAbs(String raw) {
+        if (raw == null) return null;
+        String s = raw.trim().replace('\\', '/');
+        if (s.length() == 0) return null;
+        if (s.length() >= 5 && s.substring(0, 5).toLowerCase().equals("file:")) s = s.substring(5);
+        StringBuffer sb = new StringBuffer();
+        boolean slash = true;                    // drops leading and doubled slashes
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '/') {
+                if (!slash) sb.append(c);
+                slash = true;
+            } else {
+                sb.append(c);
+                slash = false;
+            }
+        }
+        String rest = sb.toString();
+        if (hasDotDot(rest)) return null;
+        return ROOTS_URL + rest;
+    }
+
+    private static boolean hasDotDot(String path) {
+        int start = 0;
+        while (start <= path.length()) {
+            int slash = path.indexOf('/', start);
+            String seg = slash < 0 ? path.substring(start) : path.substring(start, slash);
+            if (seg.equals("..")) return true;
+            if (slash < 0) break;
+            start = slash + 1;
+        }
+        return false;
+    }
+
+    private static boolean looksAbsolute(String n) {
+        if (n.startsWith("/")) return true;
+        if (n.length() >= 5 && n.substring(0, 5).toLowerCase().equals("file:")) return true;
+        return n.length() >= 3 && n.charAt(1) == ':' && n.charAt(2) == '/';      // "e:/x"
+    }
+
+    /** Full URL for a script-visible name, or null when invalid / no storage. */
+    public String resolveUrl(String name) { return url(name, false); }
+
+    private String url(String name, boolean addPy) {
+        if (name == null) return null;
+        String n = name.trim().replace('\\', '/');
+        if (n.length() == 0) return null;
+        if (looksAbsolute(n)) return normalizeAbs(n);       // external file: used as given
+        if (baseDir == null || hasDotDot(n)) return null;
+        while (n.startsWith("./")) n = n.substring(2);
+        while (n.startsWith("/")) n = n.substring(1);
+        if (n.length() == 0) return null;
+        if (addPy && !n.endsWith("/")) {
+            int slash = n.lastIndexOf('/');
+            if (n.indexOf('.', slash + 1) < 0) n = n + ".py";
+        }
+        return baseDir + n;
+    }
+
+    /**
+     * Name for reading / deleting / testing: a relative name without extension is taken
+     * exactly if such a file exists, otherwise as NAME.py (the writing rule).
+     */
+    private String urlExisting(String name) {
+        String exact = url(name, false);
+        if (exact == null) return null;
+        String withPy = url(name, true);
+        if (withPy == null || withPy.equals(exact)) return exact;
+        return exists(exact) ? exact : withPy;
+    }
+
+    /** Directory URL (with trailing '/'): "" = storage folder, "file:///" = list of roots. */
+    private String dirUrl(String path) {
+        if (path == null || path.trim().length() == 0 || path.trim().equals(".")) return baseDir;
+        String u = url(path, false);
+        if (u == null) return null;
+        return u.endsWith("/") ? u : u + "/";
+    }
+
+    /** Parent folder URL ("file:///e:/a/b.txt" -> "file:///e:/a/"); roots stay as they are. */
+    public static String parentOf(String u) {
+        String s = u.endsWith("/") ? u.substring(0, u.length() - 1) : u;
+        int slash = s.lastIndexOf('/');
+        if (slash < ROOTS_URL.length()) return ROOTS_URL;
+        return s.substring(0, slash + 1);
+    }
+
+    /** URL as shown to the user: relative to the storage folder when inside it. */
+    private String shown(String u) {
+        if (baseDir != null && u.startsWith(baseDir) && u.length() > baseDir.length()) return u.substring(baseDir.length());
+        return u;
+    }
+
+    // ======================================================================
+    // Text API (file_read / file_write ... and the editor)
+    // ======================================================================
+
+    public String writeFile(String filename, String content) {
+        String u = url(filename, true);
+        if (u == null) return noStorageOrBad(filename);
+        try {
+            byte[] bytes = content.getBytes(ENCODING);
+            String err = putBytes(u, bytes, false);
+            return err != null ? err : "Saved " + shown(u) + " (" + bytes.length + " bytes)";
         } catch (Exception e) {
-            // JSR-75 not available or permission denied
+            return "Error saving file: " + e.getMessage();
+        }
+    }
+
+    /** @return the file contents, or null when it cannot be read. */
+    public String readFile(String filename) {
+        String u = urlExisting(filename);
+        if (u == null) return null;
+        byte[] b = getBytes(u);
+        if (b == null) return null;
+        try {
+            return new String(b, ENCODING);
+        } catch (Exception e) {
             return null;
         }
     }
 
-    /**
-     * Create directory if it doesn't exist yet.
-     */
-    private void ensureDir(String dirUrl) {
-        FileConnection fc = null;
+    /** Appends the text and a newline (file_append). */
+    public String appendToFile(String filename, String text) {
+        String u = url(filename, true);
+        if (u == null) return noStorageOrBad(filename);
         try {
-            fc = (FileConnection) Connector.open(dirUrl, Connector.READ_WRITE);
-            if (!fc.exists()) {
-                fc.mkdir();
-            }
-        } catch (Exception e) {
-            // ignore – directory may already exist or access denied
-        } finally {
-            closeQuiet(fc);
-        }
-    }
-
-    // ── Write file ─────────────────────────────────────────────────────────
-    /**
-     * Write text content to filename inside our base directory.
-     * @return status message suitable for display.
-     */
-    public String writeFile(String filename, String content) {
-        if (baseDir == null) return "Error: No file system access.\nJSR-75 not available.";
-        if (filename == null || filename.length() == 0) return "Error: Empty filename.";
-
-        // Ensure .py extension
-        if (!filename.endsWith(".py")) filename = filename + ".py";
-
-        String url = baseDir + filename;
-        FileConnection fc = null;
-        OutputStream   os = null;
-
-        try {
-            fc = (FileConnection) Connector.open(url, Connector.READ_WRITE);
-            if (fc.exists()) {
-                fc.truncate(0);          // overwrite existing
-            } else {
-                fc.create();
-            }
-            os = fc.openOutputStream();
-            byte[] bytes = content.getBytes(ENCODING);
-            os.write(bytes);
-            os.flush();
-            return "Saved: " + filename + "\nPath: " + url +
-                   "\nSize: " + bytes.length + " bytes";
-        } catch (Exception e) {
-            return "Error saving file: " + e.getMessage();
-        } finally {
-            closeQuiet(os);
-            closeQuiet(fc);
-        }
-    }
-
-    // ── Read file ──────────────────────────────────────────────────────────
-    /**
-     * Read text content from filename.
-     * @return file contents, or error message.
-     */
-    public String readFile(String filename) {
-        if (baseDir == null) return "// JSR-75 not available";
-        if (!filename.endsWith(".py")) filename = filename + ".py";
-
-        String url = baseDir + filename;
-        FileConnection fc = null;
-        InputStream    is = null;
-
-        try {
-            fc = (FileConnection) Connector.open(url, Connector.READ);
-            if (!fc.exists()) return "// File not found: " + filename;
-
-            is = fc.openInputStream();
-            long size = fc.fileSize();
-            byte[] buf = new byte[(int) Math.min(size, 8192)]; // max 8 KB read
-            int    read = is.read(buf);
-            if (read < 0) return "";
-            return new String(buf, 0, read, ENCODING);
-        } catch (Exception e) {
-            return "// Error reading: " + e.getMessage();
-        } finally {
-            closeQuiet(is);
-            closeQuiet(fc);
-        }
-    }
-
-    // ── Append to file ─────────────────────────────────────────────────────
-    /**
-     * Append a line to a log file (e.g. "output.log").
-     */
-    public String appendToFile(String filename, String line) {
-        if (baseDir == null) return "JSR-75 unavailable";
-
-        String url = baseDir + filename;
-        FileConnection fc = null;
-        OutputStream   os = null;
-
-        try {
-            fc = (FileConnection) Connector.open(url, Connector.READ_WRITE);
-            if (!fc.exists()) fc.create();
-            long existingSize = fc.fileSize();
-            os = fc.openOutputStream(existingSize); // append position
-            byte[] bytes = (line + "\n").getBytes(ENCODING);
-            os.write(bytes);
-            os.flush();
-            return "Appended to " + filename;
+            String err = putBytes(u, (text + "\n").getBytes(ENCODING), true);
+            return err != null ? err : "Appended to " + shown(u);
         } catch (Exception e) {
             return "Error appending: " + e.getMessage();
-        } finally {
-            closeQuiet(os);
-            closeQuiet(fc);
         }
     }
 
-    // ── Delete file ────────────────────────────────────────────────────────
     public String deleteFile(String filename) {
-        if (baseDir == null) return "JSR-75 unavailable";
-        if (!filename.endsWith(".py")) filename += ".py";
-
-        String url = baseDir + filename;
+        String u = urlExisting(filename);
+        if (u == null) return noStorageOrBad(filename);
         FileConnection fc = null;
         try {
-            fc = (FileConnection) Connector.open(url, Connector.READ_WRITE);
-            if (!fc.exists()) return "File not found: " + filename;
+            fc = (FileConnection) Connector.open(u, Connector.READ_WRITE);
+            if (!fc.exists()) return "File not found: " + shown(u);
             fc.delete();
-            return "Deleted: " + filename;
-        } catch (Exception e) {
+            return "Deleted " + shown(u);
+        } catch (Throwable e) {
             return "Error deleting: " + e.getMessage();
         } finally {
-            closeQuiet(fc);
+            close(fc);
         }
     }
 
-    // ── List .py files ─────────────────────────────────────────────────────
-    /**
-     * @return array of .py filenames in our base directory, or empty array.
-     */
+    public boolean fileExists(String filename) {
+        String u = urlExisting(filename);
+        return u != null && exists(u);
+    }
+
+    /** *.py files in the storage folder. */
     public String[] listPyFiles() {
         if (baseDir == null) return new String[0];
-
         FileConnection fc = null;
         try {
             fc = (FileConnection) Connector.open(baseDir, Connector.READ);
             if (!fc.exists()) return new String[0];
-
-            java.util.Enumeration entries = fc.list("*.py", false);
-            Vector files = new Vector();
-            while (entries.hasMoreElements()) {
-                files.addElement((String) entries.nextElement());
-            }
-            String[] arr = new String[files.size()];
-            for (int i = 0; i < arr.length; i++) {
-                arr[i] = (String) files.elementAt(i);
-            }
-            return arr;
-        } catch (Exception e) {
+            Enumeration entries = fc.list("*.py", false);
+            Vector v = new Vector();
+            while (entries.hasMoreElements()) v.addElement(entries.nextElement());
+            return sorted(v);
+        } catch (Throwable e) {
             return new String[0];
         } finally {
-            closeQuiet(fc);
+            close(fc);
         }
     }
 
-    // ── File exists check ─────────────────────────────────────────────────
-    public boolean fileExists(String filename) {
-        if (baseDir == null) return false;
-        if (!filename.endsWith(".py")) filename += ".py";
-        FileConnection fc = null;
-        try {
-            fc = (FileConnection) Connector.open(baseDir + filename, Connector.READ);
-            return fc.exists();
-        } catch (Exception e) {
-            return false;
-        } finally {
-            closeQuiet(fc);
-        }
-    }
-
-    // ── Storage info ──────────────────────────────────────────────────────
-    /**
-     * @return human-readable storage status string.
-     */
     public String getStorageInfo() {
-        if (baseDir == null) return "JSR-75 not available on this device.";
-
+        if (baseDir == null) return "File access is not available on this device.";
         FileConnection fc = null;
         try {
             fc = (FileConnection) Connector.open(baseDir, Connector.READ);
-            long total     = fc.totalSize();
-            long available = fc.availableSize();
-            long used      = fc.usedSize();
-            return "Path: "      + baseDir       + "\n" +
-                   "Total:  "    + (total     / 1024) + " KB\n" +
-                   "Used:   "    + (used      / 1024) + " KB\n" +
-                   "Free:   "    + (available / 1024) + " KB";
-        } catch (Exception e) {
-            return "Storage info error: " + e.getMessage();
+            return "Folder: " + baseDir
+                + "\nFree: " + (fc.availableSize() / 1024) + " KB of " + (fc.totalSize() / 1024) + " KB";
+        } catch (Throwable e) {
+            return "Folder: " + baseDir;
         } finally {
-            closeQuiet(fc);
+            close(fc);
         }
     }
 
+    // ======================================================================
+    // Binary / directory API (images, sound, any file)
+    // ======================================================================
 
-    // ── Set custom user-defined path ──────────────────────────────────────
-    /**
-     * Override the auto-detected base directory with a user-supplied path.
-     * The path should be a valid JSR-75 URL, e.g. "file:///SDCard/MyPython/"
-     * or a bare path like "/SDCard/MyPython/" which will be auto-prefixed.
-     */
-    public void setCustomPath(String path) {
-        if (path == null || path.length() == 0) return;
-        // Normalise: ensure file:/// prefix and trailing /
-        if (!path.startsWith("file:///")) {
-            if (path.startsWith("/")) path = "file://" + path;
-            else                      path = "file:///" + path;
+    /** Whole file as bytes, exact name (no ".py" added); null if missing or unreadable. */
+    public byte[] readBytes(String name) {
+        String u = url(name, false);
+        return u == null ? null : getBytes(u);
+    }
+
+    /** Slice of a file without loading all of it: count < 0 = until the end. Null if unreadable. */
+    public byte[] readRange(String name, long offset, int count) {
+        String u = url(name, false);
+        if (u == null || u.endsWith("/")) return null;
+        FileConnection fc = null;
+        InputStream is = null;
+        try {
+            fc = (FileConnection) Connector.open(u, Connector.READ);
+            if (!fc.exists() || fc.isDirectory()) return null;
+            long size = fc.fileSize();
+            if (offset < 0) offset = 0;
+            if (offset >= size) return new byte[0];
+            long avail = size - offset;
+            long want = (count < 0 || count > avail) ? avail : count;
+            if (want > MAX_READ) return null;
+            is = fc.openInputStream();
+            long skipped = 0;
+            while (skipped < offset) {
+                long k = is.skip(offset - skipped);
+                if (k <= 0) {
+                    if (is.read() < 0) break;
+                    k = 1;
+                }
+                skipped += k;
+            }
+            byte[] buf = new byte[(int) want];
+            int got = 0;
+            while (got < buf.length) {
+                int n = is.read(buf, got, buf.length - got);
+                if (n < 0) break;
+                got += n;
+            }
+            if (got == buf.length) return buf;
+            byte[] cut = new byte[got];
+            System.arraycopy(buf, 0, cut, 0, got);
+            return cut;
+        } catch (Throwable e) {
+            return null;
+        } finally {
+            close(is);
+            close(fc);
         }
-        if (!path.endsWith("/")) path = path + "/";
-        ensureDir(path);
-        baseDir = path;
     }
 
-    // ── Getters ───────────────────────────────────────────────────────────
-    public String getBaseDir()       { return baseDir; }
-    public boolean isAvailable()     { return baseDir != null; }
-
-    // ── Close helpers ─────────────────────────────────────────────────────
-    private void closeQuiet(FileConnection fc) {
-        if (fc != null) try { fc.close(); } catch (Exception e) {}
+    public String appendBytes(String name, byte[] data) {
+        String u = url(name, false);
+        if (u == null) return noStorageOrBad(name);
+        String err = putBytes(u, data, true);
+        return err != null ? err : "Appended to " + shown(u);
     }
 
-    private void closeQuiet(OutputStream os) {
-        if (os != null) try { os.close(); } catch (Exception e) {}
+    public String writeBytes(String name, byte[] data) {
+        String u = url(name, false);
+        if (u == null) return noStorageOrBad(name);
+        String err = putBytes(u, data, false);
+        return err != null ? err : "Saved " + shown(u) + " (" + data.length + " bytes)";
     }
 
-    private void closeQuiet(InputStream is) {
-        if (is != null) try { is.close(); } catch (Exception e) {}
+    /** Entries of a folder ("" = storage folder, "file:///" = roots); folders end with '/'. Null if not a folder. */
+    public String[] listDir(String path) {
+        String u = dirUrl(path);
+        if (u == null) return null;
+        if (u.equals(ROOTS_URL)) {
+            String[] roots = listRoots();
+            for (int i = 0; i < roots.length; i++) {
+                String r = roots[i].substring(ROOTS_URL.length());
+                roots[i] = r.endsWith("/") ? r : r + "/";
+            }
+            return roots;
+        }
+        FileConnection fc = null;
+        try {
+            fc = (FileConnection) Connector.open(u, Connector.READ);
+            if (!fc.exists() || !fc.isDirectory()) return null;
+            Enumeration entries = fc.list("*", true);
+            Vector v = new Vector();
+            while (entries.hasMoreElements()) v.addElement(entries.nextElement());
+            return sorted(v);
+        } catch (Throwable e) {
+            return null;
+        } finally {
+            close(fc);
+        }
+    }
+
+    public boolean isDir(String path) {
+        String u = dirUrl(path);
+        if (u == null) return false;
+        if (u.equals(ROOTS_URL)) return true;
+        FileConnection fc = null;
+        try {
+            fc = (FileConnection) Connector.open(u, Connector.READ);
+            return fc.exists() && fc.isDirectory();
+        } catch (Throwable e) {
+            return false;
+        } finally {
+            close(fc);
+        }
+    }
+
+    /** Size in bytes of a file (exact name); -1 when it does not exist or is a folder. */
+    public long fileSize(String path) {
+        String u = url(path, false);
+        if (u == null) return -1;
+        if (u.endsWith("/")) u = u.substring(0, u.length() - 1);
+        FileConnection fc = null;
+        try {
+            fc = (FileConnection) Connector.open(u, Connector.READ);
+            if (!fc.exists() || fc.isDirectory()) return -1;
+            return fc.fileSize();
+        } catch (Throwable e) {
+            return -1;
+        } finally {
+            close(fc);
+        }
+    }
+
+    /** Creates a folder and any missing parents. */
+    public String makeDir(String path) {
+        String u = dirUrl(path);
+        if (u == null || u.equals(ROOTS_URL)) return noStorageOrBad(path);
+        String err = mkdirs(u);
+        return err != null ? err : "Created " + shown(u);
+    }
+
+    /** Renames a file or folder inside its folder; `to` is the new name (a path is cut to its last part). */
+    public String rename(String from, String to) {
+        String u = url(from, false);
+        if (u == null || to == null) return noStorageOrBad(from);
+        String name = to.trim().replace('\\', '/');
+        if (name.endsWith("/")) name = name.substring(0, name.length() - 1);
+        int slash = name.lastIndexOf('/');
+        if (slash >= 0) name = name.substring(slash + 1);
+        if (name.length() == 0 || name.equals("..")) return "Error: invalid new name.";
+        boolean dir = u.endsWith("/");
+        FileConnection fc = null;
+        try {
+            fc = (FileConnection) Connector.open(u, Connector.READ_WRITE);
+            if (!fc.exists()) {
+                if (dir) return "File not found: " + shown(u);
+                close(fc);                                       // maybe it is a folder
+                fc = (FileConnection) Connector.open(u + "/", Connector.READ_WRITE);
+                if (!fc.exists()) return "File not found: " + shown(u);
+            }
+            fc.rename(name);
+            return "Renamed to " + name;
+        } catch (Throwable e) {
+            return "Error renaming: " + e.getMessage();
+        } finally {
+            close(fc);
+        }
+    }
+
+    // ======================================================================
+    // Low-level helpers
+    // ======================================================================
+
+    private String noStorageOrBad(String name) {
+        if (baseDir == null) return "Error: no file system access (JSR-75 missing).";
+        return "Error: invalid file name.";
+    }
+
+    private boolean exists(String u) {
+        FileConnection fc = null;
+        try {
+            fc = (FileConnection) Connector.open(u, Connector.READ);
+            return fc.exists();
+        } catch (Throwable e) {
+            return false;
+        } finally {
+            close(fc);
+        }
+    }
+
+    private byte[] getBytes(String u) {
+        if (u.endsWith("/")) return null;
+        FileConnection fc = null;
+        InputStream is = null;
+        try {
+            fc = (FileConnection) Connector.open(u, Connector.READ);
+            if (!fc.exists() || fc.isDirectory()) return null;
+            long size = fc.fileSize();
+            if (size > MAX_READ) return null;
+            is = fc.openInputStream();
+            if (size > 0) {
+                byte[] buf = new byte[(int) size];
+                int got = 0;
+                while (got < buf.length) {
+                    int n = is.read(buf, got, buf.length - got);
+                    if (n < 0) break;
+                    got += n;
+                }
+                if (got == buf.length) return buf;
+                byte[] cut = new byte[got];
+                System.arraycopy(buf, 0, cut, 0, got);
+                return cut;
+            }
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] chunk = new byte[1024];
+            int n;
+            while ((n = is.read(chunk)) != -1) baos.write(chunk, 0, n);
+            return baos.toByteArray();
+        } catch (Throwable e) {                  // includes OutOfMemoryError on big files
+            return null;
+        } finally {
+            close(is);
+            close(fc);
+        }
+    }
+
+    /** Writes (or appends) a whole byte array; creates missing folders. Returns an error text or null. */
+    private String putBytes(String u, byte[] data, boolean append) {
+        if (u.endsWith("/")) return "Error: invalid file name.";
+        String parent = parentOf(u);
+        if (!parent.equals(ROOTS_URL)) {
+            String err = mkdirs(parent);
+            if (err != null) return err;
+        }
+        FileConnection fc = null;
+        OutputStream os = null;
+        try {
+            fc = (FileConnection) Connector.open(u, Connector.READ_WRITE);
+            if (!fc.exists()) fc.create();
+            else if (!append) fc.truncate(0);
+            os = append ? fc.openOutputStream(fc.fileSize()) : fc.openOutputStream();
+            os.write(data);
+            os.flush();
+            return null;
+        } catch (Throwable e) {
+            return "Error writing file: " + e.getMessage();
+        } finally {
+            close(os);
+            close(fc);
+        }
+    }
+
+    /** Creates every missing level of a folder URL (JSR-75 mkdir makes one level only). */
+    private String mkdirs(String dirUrl) {
+        if (!dirUrl.startsWith(ROOTS_URL)) return "Error: invalid folder.";
+        String rest = dirUrl.substring(ROOTS_URL.length());
+        int slash = rest.indexOf('/');
+        if (slash <= 0) return null;                          // a root itself
+        String cur = ROOTS_URL + rest.substring(0, slash + 1);
+        int from = slash + 1;
+        while (from < rest.length()) {
+            int next = rest.indexOf('/', from);
+            if (next < 0) next = rest.length();
+            if (next > from) {
+                cur = cur + rest.substring(from, next) + "/";
+                FileConnection fc = null;
+                try {
+                    fc = (FileConnection) Connector.open(cur, Connector.READ_WRITE);
+                    if (!fc.exists()) fc.mkdir();
+                } catch (Throwable e) {
+                    return "Error: cannot create folder " + cur + " (" + e.getMessage() + ")";
+                } finally {
+                    close(fc);
+                }
+            }
+            from = next + 1;
+        }
+        return null;
+    }
+
+    /** Case-insensitive sort, folders ("name/") first. */
+    private static String[] sorted(Vector v) {
+        String[] a = toArray(v);
+        for (int i = 1; i < a.length; i++) {
+            String x = a[i];
+            int j = i - 1;
+            while (j >= 0 && before(x, a[j])) {
+                a[j + 1] = a[j];
+                j--;
+            }
+            a[j + 1] = x;
+        }
+        return a;
+    }
+
+    private static boolean before(String x, String y) {
+        boolean dx = x.endsWith("/");
+        boolean dy = y.endsWith("/");
+        if (dx != dy) return dx;
+        return x.toLowerCase().compareTo(y.toLowerCase()) < 0;
+    }
+
+    private static String[] toArray(Vector v) {
+        String[] arr = new String[v.size()];
+        v.copyInto(arr);
+        return arr;
+    }
+
+    private static void close(FileConnection fc) {
+        if (fc != null) try { fc.close(); } catch (Exception e) { ignore(e); }
+    }
+
+    private static void close(OutputStream os) {
+        if (os != null) try { os.close(); } catch (Exception e) { ignore(e); }
+    }
+
+    private static void close(InputStream is) {
+        if (is != null) try { is.close(); } catch (Exception e) { ignore(e); }
+    }
+
+    /** Failure here is harmless by design (best-effort operation). */
+    private static void ignore(Throwable e) {
+        // nothing to do
     }
 }

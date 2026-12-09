@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    PY2ME 3.1 – Ant Build File
+    MIDP 2.0 / CLDC 1.1 + JSR-75 FileConnection + JSR-135 MMAPI (sound)
+
+    Requirements:
+      - Java ME SDK or Sun WTK 2.5.2+
+      - JSR-75 jar (usually included in WTK as jsr75.jar or in midpapi20.jar)
+      - Apache Ant
+
+    Usage:
+      ant compile    – compile only
+      ant preverify  – compile + preverify (required for J2ME)
+      ant package    – full build, produces dist/PythonIDE.jar + .jad
+
+    Adjust wtk.home for your SDK path.
+-->
+<project name="PythonIDE" default="package" basedir=".">
+
+    <!-- ===== PATHS – adjust to your environment ===== -->
+    <property name="wtk.home"   value="C:/WTK2.5.2"/>
+    <!-- Java ME SDK 3.x path alternative: C:/Java_ME_platform_SDK_3.4 -->
+
+    <property name="src.dir"    value="src"/>
+    <property name="build.dir"  value="build"/>
+    <property name="dist.dir"   value="dist"/>
+
+    <!-- CLDC + MIDP + JSR-75 on classpath -->
+    <property name="midp.jar"   value="${wtk.home}/lib/midpapi20.jar"/>
+    <property name="cldc.jar"   value="${wtk.home}/lib/cldcapi11.jar"/>
+    <!-- JSR-75 may be a separate jar in some SDKs -->
+    <property name="jsr75.jar"  value="${wtk.home}/lib/jsr75.jar"/>
+    <!-- JSR-135 (MMAPI), used by SoundManager; mmapi.jar in WTK, or already inside midpapi20.jar -->
+    <property name="mmapi.jar"  value="${wtk.home}/lib/mmapi.jar"/>
+
+    <available file="${mmapi.jar}" property="mmapi.present"/>
+    <target name="check-mmapi" unless="mmapi.present">
+        <echo level="warning">${mmapi.jar} not found: set mmapi.jar (JSR-135) if the compiler cannot find javax.microedition.media.</echo>
+    </target>
+
+    <path id="build.classpath">
+        <pathelement location="${midp.jar}"/>
+        <pathelement location="${cldc.jar}"/>
+        <pathelement location="${jsr75.jar}"/>
+        <pathelement location="${mmapi.jar}"/>
+    </path>
+
+    <!-- ===== CLEAN ===== -->
+    <target name="clean" description="Remove all build artifacts">
+        <delete dir="${build.dir}"/>
+        <delete dir="${dist.dir}"/>
+    </target>
+
+    <!-- ===== COMPILE ===== -->
+    <target name="compile" depends="check-mmapi" description="Compile Java sources">
+        <mkdir dir="${build.dir}/classes"/>
+        <javac
+            srcdir="${src.dir}"
+            destdir="${build.dir}/classes"
+            classpathref="build.classpath"
+            target="1.1"
+            source="1.3"
+            bootclasspathref="build.classpath"
+            debug="false"
+            optimize="true"
+            encoding="UTF-8"/>
+    </target>
+
+    <!-- ===== PREVERIFY (required for CLDC 1.1) ===== -->
+    <target name="preverify" depends="compile"
+            description="Run J2ME preverifier">
+        <mkdir dir="${build.dir}/preverified"/>
+        <exec executable="${wtk.home}/bin/preverify" failonerror="true">
+            <arg value="-classpath"/>
+            <arg value="${midp.jar}:${cldc.jar}:${jsr75.jar}"/>
+            <arg value="-d"/>
+            <arg value="${build.dir}/preverified"/>
+            <arg value="${build.dir}/classes"/>
+        </exec>
+    </target>
+
+    <!-- ===== PACKAGE ===== -->
+    <target name="package" depends="preverify"
+            description="Create JAR and JAD for deployment">
+        <mkdir dir="${dist.dir}"/>
+
+        <!-- Create JAR -->
+        <jar
+            destfile="${dist.dir}/PythonIDE.jar"
+            basedir="${build.dir}/preverified"
+            manifest="MANIFEST.MF">
+            <fileset dir="res"/>
+        </jar>
+
+        <!-- Update JAD with real JAR size -->
+        <length file="${dist.dir}/PythonIDE.jar" property="jar.size"/>
+        <copy file="PythonIDE.jad" todir="${dist.dir}" overwrite="true"/>
+        <replaceregexp
+            file="${dist.dir}/PythonIDE.jad"
+            match="MIDlet-Jar-Size:.*"
+            replace="MIDlet-Jar-Size: ${jar.size}"
+            byline="true"/>
+
+        <echo message="Build complete!"/>
+        <echo message="JAR: ${dist.dir}/PythonIDE.jar  (${jar.size} bytes)"/>
+        <echo message="JAD: ${dist.dir}/PythonIDE.jad"/>
+    </target>
+
+    <!-- ===== DEPLOY to WTK emulator ===== -->
+    <target name="emulate" depends="package"
+            description="Launch in WTK emulator">
+        <exec executable="${wtk.home}/bin/emulator">
+            <arg value="-Xdevice:DefaultColorPhone"/>
+            <arg value="-Xdescriptor:${dist.dir}/PythonIDE.jad"/>
+        </exec>
+    </target>
+
+</project>

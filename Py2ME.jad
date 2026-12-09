@@ -1,0 +1,10 @@
+MIDlet-Name: PY2ME
+MIDlet-Version: 3.1.0
+MIDlet-Vendor: DASH ANIMATION V2
+MIDlet-Description: Python 3 subset interpreter, editor, game runner, file manager and mixer
+Nokia-MIDlet-Category: Application
+MIDlet-1: PY2ME, Py2ME.png, PythonIDE
+MIDlet-Jar-URL: Py2ME.jar
+MIDlet-Jar-Size: 245271
+MicroEdition-Profile: MIDP-2.0
+MicroEdition-Configuration: CLDC-1.1
