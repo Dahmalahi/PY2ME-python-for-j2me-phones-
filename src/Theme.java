@@ -49,17 +49,36 @@ final class Theme {
     static final int I_STORAGE = 6, I_SETTINGS = 7, I_HELP = 8, I_INFO = 9, I_EXIT = 10, I_FILE = 11;
     static final int I_FOLDER = 12, I_UP = 13, I_PLAY = 14, I_SAVE = 15, I_SOUND = 16, I_CHECK = 17;
     static final int I_TRASH = 18, I_ADD = 19, I_FIND = 20, I_UNDO = 21, I_CODE = 22, I_HOME = 23;
-    static final int I_COUNT = 24;
+    // [3.1.1] new icons
+    static final int I_BLOCKS = 24, I_PACKAGE = 25, I_RUNNER = 26, I_CLOUD = 27, I_GLOBE = 28, I_GAME = 29;
+    static final int I_APP = 30, I_USER = 31, I_SDCARD = 32;
+    static final int I_COUNT = 33;
 
     /** File names in /icons/, indexed by icon id. */
     private static final String[] NAMES = {
         "python", "edit", "new", "open", "examples", "files", "storage", "settings", "help", "info", "exit",
-        "file", "folder", "up", "play", "save", "sound", "check", "trash", "add", "find", "undo", "code", "home"
+        "file", "folder", "up", "play", "save", "sound", "check", "trash", "add", "find", "undo", "code", "home",
+        "blocks", "package", "runner", "cloud", "globe", "game", "app", "user", "sdcard"
     };
 
     private static final Hashtable CACHE = new Hashtable();       // "id:size:colour" -> scaled icon
     private static final Image[] BASE = new Image[I_COUNT];       // decoded PNGs, loaded on first use
     private static final boolean[] TRIED = new boolean[I_COUNT];
+
+    // ---- [3.1.1] icon API (used by icon_* in Python scripts) ----
+
+    static int iconCount() { return I_COUNT; }
+
+    /** Icon file name by index, or null. */
+    static String iconName(int id) { return (id < 0 || id >= I_COUNT) ? null : NAMES[id]; }
+
+    /** Index of an icon name ("play", "sdcard"...), -1 when unknown. */
+    static int iconId(String name) {
+        if (name == null) return -1;
+        String n = name.trim().toLowerCase();
+        for (int i = 0; i < I_COUNT; i++) if (NAMES[i].equals(n)) return i;
+        return -1;
+    }
 
     /** Icon size that suits the screen width (list rows). */
     static int iconSize(int screenWidth) {
@@ -78,7 +97,7 @@ final class Theme {
         String k = id + ":" + size + ":" + color;
         Image im = (Image) CACHE.get(k);
         if (im == null) {
-            if (CACHE.size() > 80) CACHE.clear();
+            if (CACHE.size() > 140) CACHE.clear();          // [3.1.1] more icons: bigger cache
             im = make(id, size, color);
             CACHE.put(k, im);
         }

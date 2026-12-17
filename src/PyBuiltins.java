@@ -52,6 +52,24 @@ final class PyBuiltins {
     static final int B_SND_LOAD = 140, B_SND_PLAY = 141, B_SND_STOP = 142, B_SND_VOLUME = 143;
     static final int B_SND_BUSY = 144, B_SND_FREE = 145, B_SND_STOP_ALL = 146, B_SND_PAUSE = 147;
     static final int B_SND_RESUME = 148, B_SND_ERROR = 149, B_SND_FORMATS = 150;
+    // network (added in 3.1.1; goes through the DASH proxy when needed, see Online)
+    static final int B_HTTP_GET = 160, B_HTTP_POST = 161, B_HTTP_REQUEST = 162, B_HTML_TEXT = 163;
+    static final int B_URL_ENCODE = 164, B_PROXY = 165;
+    // [3.1.1] more graphics (triangle, oval, off-screen images) and 3D
+    static final int B_GFX_TRIANGLE = 170, B_GFX_OVAL = 171, B_GFX_NEW_IMAGE = 172, B_GFX_COPY_IMAGE = 173;
+    static final int B_GFX_TARGET = 174, B_GFX_FREE_IMAGE = 175;
+    static final int B_G3D_RESET = 180, B_G3D_CAMERA = 181, B_G3D_FOV = 182, B_G3D_LIGHT = 183, B_G3D_CUBE = 184;
+    static final int B_G3D_BOX = 185, B_G3D_PYRAMID = 186, B_G3D_SPHERE = 187, B_G3D_CYLINDER = 188, B_G3D_PLANE = 189;
+    static final int B_G3D_MESH = 190, B_G3D_LOAD_OBJ = 191, B_G3D_MOVE = 192, B_G3D_ROTATE = 193, B_G3D_SCALE = 194;
+    static final int B_G3D_COLOR = 195, B_G3D_SHOW = 196, B_G3D_REMOVE = 197, B_G3D_AXES = 198, B_G3D_RENDER = 199;
+    static final int B_G3D_PROJECT = 200, B_G3D_TEXTURE = 201;
+    // [3.1.2] optional M3G (JSR-184) through M3GBridge
+    // [3.1.2] more math
+    static final int M_ISQRT = 230, M_COMB = 231, M_PERM = 232, M_LCM = 233, M_SINH = 234, M_COSH = 235, M_TANH = 236;
+    static final int M_COPYSIGN = 237, M_ISFINITE = 238, M_FSUM = 239, M_PROD = 240, M_LOG1P = 241, M_EXPM1 = 242;
+    static final int B_M3G_AVAILABLE = 220, B_M3G_LOAD = 221, B_M3G_ANIMATE = 222, B_M3G_ROTATE = 223, B_M3G_CAMERA = 224, B_M3G_RENDER = 225;
+    // [3.1.1] built-in icons for any script
+    static final int B_ICON_LIST = 210, B_ICON_COUNT = 211, B_ICON_NAME = 212, B_ICON_IMAGE = 213, B_ICON_DRAW = 214;
 
     PyBuiltins(PythonInterpreter in) {
         this.in = in;
@@ -141,6 +159,51 @@ final class PyBuiltins {
         def("snd_resume", B_SND_RESUME, false);
         def("snd_error", B_SND_ERROR, false);
         def("snd_formats", B_SND_FORMATS, false);
+        def("http_get", B_HTTP_GET, false);
+        def("http_post", B_HTTP_POST, false);
+        def("http_request", B_HTTP_REQUEST, false);
+        def("html_to_text", B_HTML_TEXT, false);
+        def("url_encode", B_URL_ENCODE, false);
+        def("gfx_triangle", B_GFX_TRIANGLE, false);
+        def("gfx_oval", B_GFX_OVAL, false);
+        def("gfx_new_image", B_GFX_NEW_IMAGE, false);
+        def("gfx_copy_image", B_GFX_COPY_IMAGE, false);
+        def("gfx_target", B_GFX_TARGET, false);
+        def("gfx_free_image", B_GFX_FREE_IMAGE, false);
+        def("icon_list", B_ICON_LIST, false);
+        def("icon_count", B_ICON_COUNT, false);
+        def("icon_name", B_ICON_NAME, false);
+        def("icon_image", B_ICON_IMAGE, false);
+        def("icon_draw", B_ICON_DRAW, false);
+        def("g3d_reset", B_G3D_RESET, false);
+        def("g3d_camera", B_G3D_CAMERA, false);
+        def("g3d_fov", B_G3D_FOV, false);
+        def("g3d_light", B_G3D_LIGHT, false);
+        def("g3d_cube", B_G3D_CUBE, false);
+        def("g3d_box", B_G3D_BOX, false);
+        def("g3d_pyramid", B_G3D_PYRAMID, false);
+        def("g3d_sphere", B_G3D_SPHERE, false);
+        def("g3d_cylinder", B_G3D_CYLINDER, false);
+        def("g3d_plane", B_G3D_PLANE, false);
+        def("g3d_mesh", B_G3D_MESH, false);
+        def("g3d_load_obj", B_G3D_LOAD_OBJ, false);
+        def("g3d_move", B_G3D_MOVE, false);
+        def("g3d_rotate", B_G3D_ROTATE, false);
+        def("g3d_scale", B_G3D_SCALE, false);
+        def("g3d_color", B_G3D_COLOR, false);
+        def("g3d_show", B_G3D_SHOW, false);
+        def("g3d_remove", B_G3D_REMOVE, false);
+        def("g3d_axes", B_G3D_AXES, false);
+        def("g3d_render", B_G3D_RENDER, false);
+        def("g3d_project", B_G3D_PROJECT, false);
+        def("g3d_texture", B_G3D_TEXTURE, false);
+        def("m3g_available", B_M3G_AVAILABLE, false);
+        def("m3g_load", B_M3G_LOAD, false);
+        def("m3g_animate", B_M3G_ANIMATE, false);
+        def("m3g_rotate", B_M3G_ROTATE, false);
+        def("m3g_camera", B_M3G_CAMERA, false);
+        def("m3g_render", B_M3G_RENDER, false);
+        def("net_proxy", B_PROXY, false);
         def("gfx_clear", B_GFX_CLEAR, false);
         def("gfx_color", B_GFX_COLOR, false);
         def("gfx_rect", B_GFX_RECT, false);
@@ -232,6 +295,19 @@ final class PyBuiltins {
             modFn(m, "isinf", M_ISINF);
             modFn(m, "hypot", M_HYPOT);
             modFn(m, "fmod", M_FMOD);
+            modFn(m, "isqrt", M_ISQRT);
+            modFn(m, "comb", M_COMB);
+            modFn(m, "perm", M_PERM);
+            modFn(m, "lcm", M_LCM);
+            modFn(m, "sinh", M_SINH);
+            modFn(m, "cosh", M_COSH);
+            modFn(m, "tanh", M_TANH);
+            modFn(m, "copysign", M_COPYSIGN);
+            modFn(m, "isfinite", M_ISFINITE);
+            modFn(m, "fsum", M_FSUM);
+            modFn(m, "prod", M_PROD);
+            modFn(m, "log1p", M_LOG1P);
+            modFn(m, "expm1", M_EXPM1);
             m.attrs.put("pi", new Double(PyMath.PI));
             m.attrs.put("e", new Double(Math.E));
             m.attrs.put("tau", new Double(2 * PyMath.PI));
@@ -283,6 +359,7 @@ final class PyBuiltins {
     private long intArg(Object o) {
         if (o instanceof Long) return ((Long) o).longValue();
         if (o instanceof Boolean) return ((Boolean) o).booleanValue() ? 1 : 0;
+        if (o instanceof BigInt) throw err("OverflowError", "Python int too large to convert to a 64-bit value");
         throw err("TypeError", "'" + PythonInterpreter.typeName(o) + "' object cannot be interpreted as an integer");
     }
 
@@ -432,9 +509,9 @@ final class PyBuiltins {
                 }
                 return L(((String) a[0]).charAt(0));
             }
-            case B_HEX:        need(a, 1, "hex"); return radixStr(intArg(a[0]), 16, "0x");
-            case B_BIN:        need(a, 1, "bin"); return radixStr(intArg(a[0]), 2, "0b");
-            case B_OCT:        need(a, 1, "oct"); return radixStr(intArg(a[0]), 8, "0o");
+            case B_HEX:        need(a, 1, "hex"); return radixStr(a[0], 16, "0x");
+            case B_BIN:        need(a, 1, "bin"); return radixStr(a[0], 2, "0b");
+            case B_OCT:        need(a, 1, "oct"); return radixStr(a[0], 8, "0o");
             case B_REPR:       need(a, 1, "repr"); return in.repr(a[0]);
             case B_ISINSTANCE: need(a, 2, "isinstance"); return B(isInstance(a[0], a[1]));
             case B_ISSUBCLASS: need(a, 2, "issubclass"); return B(isSubclass(a[0], a[1]));
@@ -619,12 +696,413 @@ final class PyBuiltins {
                 return newList(v);
             }
 
+            case B_HTTP_GET: {                        // http_get(url, headers=None) -> text
+                need(a, 1, "http_get");
+                Online.Resp r = net("GET", str(a[0]), null, null, a.length > 1 ? a[1] : null);
+                if (r.status >= 400) throw err("IOError", "HTTP " + r.status + " for " + str(a[0]));
+                return r.text();
+            }
+            case B_HTTP_POST: {                       // http_post(url, data, content_type=None, headers=None) -> text
+                need(a, 2, "http_post");
+                String ct = a.length > 2 && a[2] != NONE_REF() ? str(a[2]) : null;
+                if (ct == null && a[1] instanceof PyDict) ct = "application/x-www-form-urlencoded";
+                Online.Resp r = net("POST", str(a[0]), body(a[1]), ct, a.length > 3 ? a[3] : null);
+                if (r.status >= 400) throw err("IOError", "HTTP " + r.status + " for " + str(a[0]));
+                return r.text();
+            }
+            case B_HTTP_REQUEST: {                    // http_request(method, url, data=None, headers=None, content_type=None) -> (status, text, type)
+                need(a, 2, "http_request");
+                byte[] bd = a.length > 2 && a[2] != NONE_REF() ? body(a[2]) : null;
+                String ct = a.length > 4 && a[4] != NONE_REF() ? str(a[4]) : (a.length > 2 && a[2] instanceof PyDict ? "application/x-www-form-urlencoded" : null);
+                Online.Resp r = net(str(a[0]).toUpperCase(), str(a[1]), bd, ct, a.length > 3 ? a[3] : null);
+                return new PyTuple(new Object[] { L(r.status), r.text(), r.type });
+            }
+            case B_HTML_TEXT: need(a, 1, "html_to_text"); return Online.htmlToText(str(a[0]));
+            case B_URL_ENCODE: {                      // url_encode("a b") or url_encode({"k": "v"})
+                need(a, 1, "url_encode");
+                if (a[0] instanceof PyDict) return form((PyDict) a[0]);
+                return Online.urlEncode(str(a[0]));
+            }
+            case B_PROXY: {                           // net_proxy() -> mode; net_proxy("always"/"auto"/"off")
+                if (a.length > 0) {
+                    String m = str(a[0]).toLowerCase();
+                    Online.proxyMode = m.equals("always") ? Online.PROXY_ALWAYS : m.equals("off") ? Online.PROXY_OFF : Online.PROXY_AUTO;
+                }
+                return Online.proxyMode == Online.PROXY_ALWAYS ? "always" : Online.proxyMode == Online.PROXY_OFF ? "off" : "auto";
+            }
+
             default:
                 if (b.id >= B_GFX_CLEAR && b.id <= B_GFX_IMAGE_HEIGHT) return gfxCall(b.id, a);
+                if (b.id >= B_GFX_TRIANGLE && b.id <= B_G3D_TEXTURE) return gfx3Call(b.id, a);
+                if (b.id >= B_ICON_LIST && b.id <= B_ICON_DRAW) return iconCall(b.id, a);
+                if (b.id >= B_M3G_AVAILABLE && b.id <= B_M3G_RENDER) return m3gCall(b.id, a);
                 if (b.id >= M_SQRT && b.id <= M_FMOD) return mathCall(b.id, a);
+                if (b.id >= M_ISQRT && b.id <= M_EXPM1) return mathCall2(b.id, a);
                 if (b.id >= R_RANDOM && b.id <= R_SAMPLE) return randomCall(b.id, a);
                 if (b.id >= TM_TIME && b.id <= TM_PERF_COUNTER) return timeCall(b.id, a);
                 throw err("TypeError", "'" + b.name + "' cannot be called");
+        }
+    }
+
+    // ======================================================================
+    // [3.1.1] triangle / oval / off-screen images, and g3d_* (3D, see Soft3D)
+    // ======================================================================
+
+    // ---- [3.1.1] icon_* ----
+
+    /** icon number from a name ("play") or an index; throws ValueError for unknown icons. */
+    private int iconArg(Object o) {
+        int id;
+        if (o instanceof String) id = Theme.iconId((String) o);
+        else id = (int) intVal(o);
+        if (id < 0 || id >= Theme.iconCount()) throw err("ValueError", "unknown icon: " + str(o) + " (see icon_list())");
+        return id;
+    }
+
+    private Object iconCall(int id, Object[] a) {
+        switch (id) {
+            case B_ICON_LIST: {                       // icon_list() -> ["python", "edit", ...]
+                Vector v = new Vector();
+                for (int i = 0; i < Theme.iconCount(); i++) v.addElement(Theme.iconName(i));
+                return new PyList(v);
+            }
+            case B_ICON_COUNT: return L(Theme.iconCount());
+            case B_ICON_NAME: {                       // icon_name(index) -> "play"
+                need(a, 1, "icon_name");
+                String n = Theme.iconName((int) intVal(a[0]));
+                if (n == null) throw err("IndexError", "icon index out of range");
+                return n;
+            }
+            case B_ICON_IMAGE: {                      // icon_image(name, size=24, color=0xFFFFFF) -> image id
+                need(a, 1, "icon_image");
+                int size = a.length > 1 ? (int) intVal(a[1]) : 24;
+                int color = a.length > 2 ? (int) intVal(a[2]) : 0xFFFFFF;
+                int img = in.needGfx().iconImage(iconArg(a[0]), size, color);
+                if (img < 0) throw err("MemoryError", "cannot create the icon image");
+                return L(img);
+            }
+            default: {                                // icon_draw(name, x, y, size=24, color=0xFFFFFF)
+                need(a, 3, "icon_draw");
+                PythonInterpreter.GfxHost g = in.needGfx();
+                int size = a.length > 3 ? (int) intVal(a[3]) : 24;
+                int color = a.length > 4 ? (int) intVal(a[4]) : 0xFFFFFF;
+                int img = g.iconImage(iconArg(a[0]), size, color);
+                if (img < 0) throw err("MemoryError", "cannot create the icon image");
+                g.drawImage(img, (int) intVal(a[1]), (int) intVal(a[2]));
+                return PythonInterpreter.NONE;
+            }
+        }
+    }
+
+    // ---- [3.1.2] m3g_* (optional: needs M3GBridge in the JAR and M3G on the phone) ----
+
+    private M3GHost m3gHost;
+    private boolean m3gTried = false;
+
+    private M3GHost m3g() {
+        if (!m3gTried) {
+            m3gTried = true;
+            try {
+                M3GHost h = (M3GHost) Class.forName("M3GBridge").newInstance();
+                if (h.available()) m3gHost = h;
+            } catch (Throwable t) {
+                m3gHost = null;                        // bridge not in the JAR, or the phone has no M3G
+            }
+        }
+        return m3gHost;
+    }
+
+    private Object m3gCall(int id, Object[] a) {
+        M3GHost h = m3g();
+        if (id == B_M3G_AVAILABLE) return B(h != null);
+        if (h == null) throw err("RuntimeError", "M3G is not available (the phone has no JSR-184, or M3GBridge is not in this build). Use g3d_*.");
+        try {
+            switch (id) {
+                case B_M3G_LOAD: {                    // m3g_load(path) -> world; '/name.m3g' reads from the JAR
+                    need(a, 1, "m3g_load");
+                    String path = str(a[0]);
+                    byte[] data = null;
+                    if (path.startsWith("/")) {
+                        java.io.InputStream is = getClass().getResourceAsStream(path);
+                        if (is != null) {
+                            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                            byte[] buf = new byte[1024];
+                            int n;
+                            while ((n = is.read(buf)) > 0) bo.write(buf, 0, n);
+                            is.close();
+                            data = bo.toByteArray();
+                        }
+                    } else {
+                        data = files().readBytes(path);
+                    }
+                    if (data == null) throw err("IOError", "cannot read " + path);
+                    return L(h.load(data));
+                }
+                case B_M3G_ANIMATE: need(a, 2, "m3g_animate"); h.animate((int) intVal(a[0]), (int) intVal(a[1])); return PythonInterpreter.NONE;
+                case B_M3G_ROTATE: need(a, 5, "m3g_rotate"); h.rotate((int) intVal(a[0]), f(a[1]), f(a[2]), f(a[3]), f(a[4])); return PythonInterpreter.NONE;
+                case B_M3G_CAMERA: need(a, 4, "m3g_camera"); h.camera((int) intVal(a[0]), f(a[1]), f(a[2]), f(a[3])); return PythonInterpreter.NONE;
+                default:                              // m3g_render(world)
+                    need(a, 1, "m3g_render");
+                    h.render((int) intVal(a[0]), in.needGfx().graphics());
+                    return PythonInterpreter.NONE;
+            }
+        } catch (PyError e) {
+            throw e;
+        } catch (Throwable t) {
+            throw err("RuntimeError", "M3G error: " + t);
+        }
+    }
+
+    private Soft3D s3d;
+
+    private Soft3D scene() {
+        if (s3d == null) s3d = new Soft3D();
+        return s3d;
+    }
+
+    private float f(Object o) { return (float) dbl(o); }
+
+    private Soft3D.Obj obj3(Object id) {
+        Soft3D.Obj o = scene().get((int) intVal(id));
+        if (o == null) throw err("ValueError", "no such 3D object: " + str(id));
+        return o;
+    }
+
+    private float[] triple(Object[] a, int from, float dflt) {
+        float x = a.length > from ? f(a[from]) : dflt;
+        float y = a.length > from + 1 ? f(a[from + 1]) : x;
+        float z = a.length > from + 2 ? f(a[from + 2]) : y;
+        return new float[] { x, y, z };
+    }
+
+    private Object gfx3Call(int id, Object[] a) {
+        Object none = PythonInterpreter.NONE;
+        if (id < B_G3D_RESET) {
+            PythonInterpreter.GfxHost g = in.needGfx();
+            switch (id) {
+                case B_GFX_TRIANGLE: {
+                    need(a, 6, "gfx_triangle");
+                    int x1 = (int) intVal(a[0]), y1 = (int) intVal(a[1]), x2 = (int) intVal(a[2]), y2 = (int) intVal(a[3]);
+                    int x3 = (int) intVal(a[4]), y3 = (int) intVal(a[5]);
+                    if (a.length < 7 || in.truthy(a[6])) g.fillTriangle(x1, y1, x2, y2, x3, y3);
+                    else { g.drawLine(x1, y1, x2, y2); g.drawLine(x2, y2, x3, y3); g.drawLine(x3, y3, x1, y1); }
+                    return none;
+                }
+                case B_GFX_OVAL: {                 // gfx_oval(x, y, w, h, fill=True): ellipse in a box
+                    need(a, 4, "gfx_oval");
+                    int x = (int) intVal(a[0]), y = (int) intVal(a[1]), w = (int) intVal(a[2]), h = (int) intVal(a[3]);
+                    if (a.length < 5 || in.truthy(a[4])) g.fillArc(x, y, w, h, 0, 360);
+                    else g.drawArc(x, y, w, h, 0, 360);
+                    return none;
+                }
+                case B_GFX_NEW_IMAGE: {
+                    need(a, 2, "gfx_new_image");
+                    int n = g.newImage((int) intVal(a[0]), (int) intVal(a[1]));
+                    if (n < 0) throw err("MemoryError", "cannot create an image of that size");
+                    return L(n);
+                }
+                case B_GFX_COPY_IMAGE: {
+                    need(a, 1, "gfx_copy_image");
+                    int n = g.copyImage((int) intVal(a[0]));
+                    if (n < 0) throw err("MemoryError", "cannot copy the image");
+                    return L(n);
+                }
+                case B_GFX_TARGET:
+                    g.setTarget(a.length > 0 && a[0] != none ? (int) intVal(a[0]) : -1);
+                    return none;
+                case B_GFX_FREE_IMAGE:
+                    need(a, 1, "gfx_free_image");
+                    g.freeImage((int) intVal(a[0]));
+                    return none;
+                default:
+                    throw err("RuntimeError", "unknown graphics function");
+            }
+        }
+        Soft3D s = scene();
+        switch (id) {
+            case B_G3D_RESET: s.reset(); return none;
+            case B_G3D_CAMERA: {                  // g3d_camera(x, y, z, tx=0, ty=0, tz=0)
+                need(a, 3, "g3d_camera");
+                s.ex = f(a[0]); s.ey = f(a[1]); s.ez = f(a[2]);
+                s.tx = a.length > 3 ? f(a[3]) : 0f;
+                s.ty = a.length > 4 ? f(a[4]) : 0f;
+                s.tz = a.length > 5 ? f(a[5]) : 0f;
+                return none;
+            }
+            case B_G3D_FOV: {
+                need(a, 1, "g3d_fov");
+                float v = f(a[0]);
+                s.fov = v < 10 ? 10 : (v > 150 ? 150 : v);
+                return none;
+            }
+            case B_G3D_LIGHT: {                   // direction TOWARD the light
+                need(a, 3, "g3d_light");
+                s.lx = f(a[0]); s.ly = f(a[1]); s.lz = f(a[2]);
+                return none;
+            }
+            case B_G3D_CUBE: { float k = a.length > 0 ? f(a[0]) : 1f; return L(s.add(Soft3D.box(k, k, k))); }
+            case B_G3D_BOX: { float[] t = triple(a, 0, 1f); return L(s.add(Soft3D.box(t[0], t[1], t[2]))); }
+            case B_G3D_PYRAMID: { return L(s.add(Soft3D.pyramid(a.length > 0 ? f(a[0]) : 1f, a.length > 1 ? f(a[1]) : 1f))); }
+            case B_G3D_SPHERE: { return L(s.add(Soft3D.sphere(a.length > 0 ? f(a[0]) : 0.5f, a.length > 1 ? (int) intVal(a[1]) : 8))); }
+            case B_G3D_CYLINDER: {
+                return L(s.add(Soft3D.cylinder(a.length > 0 ? f(a[0]) : 0.5f, a.length > 1 ? f(a[1]) : 1f, a.length > 2 ? (int) intVal(a[2]) : 12)));
+            }
+            case B_G3D_PLANE: { return L(s.add(Soft3D.plane(a.length > 0 ? f(a[0]) : 1f, a.length > 1 ? f(a[1]) : (a.length > 0 ? f(a[0]) : 1f)))); }
+            case B_G3D_MESH: {                    // g3d_mesh(vertices, faces): [(x,y,z), ...], [(a,b,c), (a,b,c,d), ...]
+                need(a, 2, "g3d_mesh");
+                Vector vs = in.toVec(a[0]);
+                float[] v = new float[vs.size() * 3];
+                for (int i = 0; i < vs.size(); i++) {
+                    Vector p = in.toVec(vs.elementAt(i));
+                    if (p.size() < 3) throw err("ValueError", "a vertex needs x, y, z");
+                    v[i * 3] = f(p.elementAt(0)); v[i * 3 + 1] = f(p.elementAt(1)); v[i * 3 + 2] = f(p.elementAt(2));
+                }
+                Vector fs = in.toVec(a[1]);
+                Vector faces = new Vector();
+                for (int i = 0; i < fs.size(); i++) {
+                    Vector p = in.toVec(fs.elementAt(i));
+                    if (p.size() < 3) throw err("ValueError", "a face needs 3 or more vertex numbers");
+                    int[] fi = new int[p.size()];
+                    for (int k = 0; k < fi.length; k++) fi[k] = (int) intVal(p.elementAt(k));
+                    faces.addElement(fi);
+                }
+                float[] vuv = null;
+                if (a.length > 2 && a[2] != none) {                  // [3.1.2] per-vertex texture coordinates [(u, v), ...]
+                    Vector us = in.toVec(a[2]);
+                    if (us.size() != vs.size()) throw err("ValueError", "g3d_mesh: give one (u, v) per vertex");
+                    vuv = new float[us.size() * 2];
+                    for (int i = 0; i < us.size(); i++) {
+                        Vector p = in.toVec(us.elementAt(i));
+                        if (p.size() < 2) throw err("ValueError", "a texture coordinate needs u, v");
+                        vuv[i * 2] = f(p.elementAt(0)); vuv[i * 2 + 1] = f(p.elementAt(1));
+                    }
+                }
+                try {
+                    return L(s.add(Soft3D.fromLists(v, faces, vuv, null, null)));
+                } catch (IllegalArgumentException e) {
+                    throw err("ValueError", e.getMessage());
+                }
+            }
+            case B_G3D_LOAD_OBJ: {
+                need(a, 1, "g3d_load_obj");
+                String text = files().readFile(str(a[0]));
+                if (text == null) throw err("IOError", "cannot read " + str(a[0]));
+                try {
+                    return L(s.add(Soft3D.parseObj(text)));
+                } catch (RuntimeException e) {
+                    throw err("ValueError", "bad .obj file: " + e.getMessage());
+                }
+            }
+            case B_G3D_MOVE: {
+                need(a, 4, "g3d_move");
+                Soft3D.Obj o = obj3(a[0]);
+                o.px = f(a[1]); o.py = f(a[2]); o.pz = f(a[3]);
+                return none;
+            }
+            case B_G3D_ROTATE: {                   // degrees around X, Y, Z
+                need(a, 4, "g3d_rotate");
+                Soft3D.Obj o = obj3(a[0]);
+                o.rx = f(a[1]); o.ry = f(a[2]); o.rz = f(a[3]);
+                return none;
+            }
+            case B_G3D_SCALE: {                    // g3d_scale(id, s) or g3d_scale(id, sx, sy, sz)
+                need(a, 2, "g3d_scale");
+                Soft3D.Obj o = obj3(a[0]);
+                float[] t = triple(a, 1, 1f);
+                o.sx = t[0]; o.sy = t[1]; o.sz = t[2];
+                return none;
+            }
+            case B_G3D_COLOR: {
+                need(a, 2, "g3d_color");
+                Soft3D.Obj o = obj3(a[0]);
+                o.color = a.length >= 4 ? (int) ((intVal(a[1]) & 255) << 16 | (intVal(a[2]) & 255) << 8 | (intVal(a[3]) & 255)) : (int) intVal(a[1]);
+                return none;
+            }
+            case B_G3D_SHOW: {
+                need(a, 2, "g3d_show");
+                obj3(a[0]).visible = in.truthy(a[1]);
+                return none;
+            }
+            case B_G3D_REMOVE: need(a, 1, "g3d_remove"); s.remove((int) intVal(a[0])); return none;
+            case B_G3D_TEXTURE: {                  // g3d_texture(id, image) ; g3d_texture(id, None) removes it
+                need(a, 2, "g3d_texture");
+                Soft3D.Obj o = obj3(a[0]);
+                if (a[1] == none || intVal(a[1]) < 0) { o.tex = -1; o.texPx = null; return none; }
+                PythonInterpreter.GfxHost g = in.needGfx();
+                int im = (int) intVal(a[1]);
+                int[] px = g.imageRGB(im);
+                if (px == null) throw err("ValueError", "g3d_texture: no such image " + im + " (use gfx_load_image / gfx_new_image / icon_image)");
+                o.tex = im;
+                o.texPx = px;
+                o.texW = g.imageWidth(im);
+                o.texH = g.imageHeight(im);
+                s.autoUv(o);
+                return none;
+            }
+            case B_G3D_AXES: {                     // g3d_axes(length=1) or g3d_axes(False)
+                if (a.length > 0 && a[0] instanceof Boolean) { s.axes = in.truthy(a[0]); return none; }
+                s.axes = true;
+                s.axesLen = a.length > 0 ? f(a[0]) : 1f;
+                return none;
+            }
+            case B_G3D_RENDER: {                   // g3d_render(mode=1): 0 wire, 1 solid, 2 solid + edges -> faces drawn
+                PythonInterpreter.GfxHost g = in.needGfx();
+                int mode = a.length > 0 ? (int) intVal(a[0]) : 1;
+                return L(s.render(g, mode));
+            }
+            case B_G3D_PROJECT: {                  // g3d_project(x, y, z) -> (sx, sy) or None
+                need(a, 3, "g3d_project");
+                PythonInterpreter.GfxHost g = in.needGfx();
+                int[] p = s.projectPoint(g.width(), g.height(), f(a[0]), f(a[1]), f(a[2]));
+                return p == null ? none : new PyTuple(new Object[] { L(p[0]), L(p[1]) });
+            }
+            default:
+                throw err("RuntimeError", "unknown 3D function");
+        }
+    }
+
+    // ---- [3.1.1] network helpers ----
+
+    private Object NONE_REF() { return PyNone.NONE; }
+
+    private Online.Resp net(String method, String url, byte[] body, String ct, Object headers) {
+        java.util.Hashtable h = null;
+        if (headers instanceof PyDict) {
+            h = new java.util.Hashtable();
+            Vector ks = ((PyDict) headers).keys();
+            for (int i = 0; i < ks.size(); i++) h.put(str(ks.elementAt(i)), str(((PyDict) headers).get(ks.elementAt(i))));
+        }
+        try {
+            return Online.request(method, url, body, ct, h);
+        } catch (SecurityException e) {
+            throw err("IOError", "network permission refused by the phone");
+        } catch (Exception e) {
+            throw err("IOError", "network error: " + e.getMessage());
+        }
+    }
+
+    private String form(PyDict d) {
+        StringBuffer sb = new StringBuffer();
+        Vector ks = d.keys();
+        for (int i = 0; i < ks.size(); i++) {
+            if (i > 0) sb.append('&');
+            sb.append(Online.urlEncode(str(ks.elementAt(i)))).append('=').append(Online.urlEncode(str(d.get(ks.elementAt(i)))));
+        }
+        return sb.toString();
+    }
+
+    private byte[] body(Object o) {
+        try {
+            if (o instanceof PyDict) return form((PyDict) o).getBytes("UTF-8");
+            if (o instanceof PyList || o instanceof PyTuple) {
+                Vector v = in.toVec(o);
+                byte[] d = new byte[v.size()];
+                for (int i = 0; i < d.length; i++) d[i] = (byte) intArg(v.elementAt(i));
+                return d;
+            }
+            return str(o).getBytes("UTF-8");
+        } catch (java.io.UnsupportedEncodingException e) {
+            return str(o).getBytes();
         }
     }
 
@@ -681,8 +1159,10 @@ final class PyBuiltins {
     }
 
     private Object abs(Object x) {
+        if (x instanceof BigInt) return PythonInterpreter.norm(((BigInt) x).abs());
         if (x instanceof Long) {
             long v = ((Long) x).longValue();
+            if (v == Long.MIN_VALUE) return PythonInterpreter.norm(BigInt.fromLong(v).abs());
             return L(v < 0 ? -v : v);
         }
         if (x instanceof Double) return new Double(Math.abs(((Double) x).doubleValue()));
@@ -726,6 +1206,7 @@ final class PyBuiltins {
         Object x = a[0];
         boolean hasN = a.length > 1 && a[1] != PyNone.NONE;
         long nd = hasN ? intArg(a[1]) : 0;
+        if (x instanceof BigInt && (!hasN || nd >= 0)) return x;
         if (x instanceof Long || x instanceof Boolean) {
             long v = PythonInterpreter.asLong(x);
             if (!hasN || nd >= 0) return L(v);
@@ -750,24 +1231,31 @@ final class PyBuiltins {
     private Object pow(Object[] a) {
         need(a, 2, "pow");
         if (a.length == 2) return in.binop(PyNode.POW, a[0], a[1]);
-        long base = intArg(a[0]);
-        long e = intArg(a[1]);
-        long m = intArg(a[2]);
-        if (m == 0) throw err("ValueError", "pow() 3rd argument cannot be 0");
-        if (e < 0) throw err("ValueError", "pow() 2nd argument cannot be negative when 3rd argument specified");
-        if (m > 3037000499L || m < -3037000499L) throw err("OverflowError", "modulus too large for J2ME integers");
-        long result = 1 % m;
-        long b = ((base % m) + m) % m;
-        while (e > 0) {
-            if ((e & 1) != 0) result = (result * b) % m;
-            b = (b * b) % m;
-            e >>= 1;
+        if (!PythonInterpreter.isIntLike(a[0]) || !PythonInterpreter.isIntLike(a[1]) || !PythonInterpreter.isIntLike(a[2])) {
+            throw err("TypeError", "pow() 3rd argument not allowed unless all arguments are integers");
         }
-        return L(result);
+        BigInt base = PythonInterpreter.big(a[0]);
+        BigInt e = PythonInterpreter.big(a[1]);
+        BigInt m = PythonInterpreter.big(a[2]);
+        if (m.isZero()) throw err("ValueError", "pow() 3rd argument cannot be 0");
+        if (e.sign < 0) throw err("ValueError", "pow() 2nd argument cannot be negative when 3rd argument specified");
+        BigInt result = BigInt.fromLong(1).divmod(m)[1];
+        BigInt b = base.divmod(m)[1];
+        BigInt two = BigInt.fromLong(2);
+        while (!e.isZero()) {                                   // square and multiply, exponent halved each round
+            BigInt[] qr = e.divmod(two);
+            if (!qr[1].isZero()) result = result.mul(b).divmod(m)[1];
+            e = qr[0];
+            if (!e.isZero()) b = b.mul(b).divmod(m)[1];
+        }
+        return PythonInterpreter.norm(result);
     }
 
-    private String radixStr(long v, int radix, String prefix) {
-        return v < 0 ? "-" + prefix + Long.toString(-v, radix) : prefix + Long.toString(v, radix);
+    private String radixStr(Object o, int radix, String prefix) {
+        if (!PythonInterpreter.isIntLike(o)) throw err("TypeError", "'" + PythonInterpreter.typeName(o) + "' object cannot be interpreted as an integer");
+        BigInt v = PythonInterpreter.big(o);
+        String d = v.abs().toString(radix);
+        return v.sign < 0 ? "-" + prefix + d : prefix + d;
     }
 
     // ---- type conversion -------------------------------------------------------
@@ -799,12 +1287,13 @@ final class PyBuiltins {
             if (!(x instanceof String)) throw err("TypeError", "int() can't convert non-string with explicit base");
             return parseInt((String) x, (int) intArg(a[1]));
         }
-        if (x instanceof Long) return x;
+        if (x instanceof Long || x instanceof BigInt) return x;
         if (x instanceof Boolean) return L(PythonInterpreter.asLong(x));
         if (x instanceof Double) {
             double d = ((Double) x).doubleValue();
             if (d != d) throw err("ValueError", "cannot convert float NaN to integer");
-            if (Math.abs(d) >= 9.2e18) throw err("OverflowError", "float too large to convert to integer");
+            if (Double.isInfinite(d)) throw err("OverflowError", "cannot convert float infinity to integer");
+            if (Math.abs(d) >= 9.2e18) return PythonInterpreter.norm(BigInt.fromDouble(d < 0 ? Math.ceil(d) : Math.floor(d)));
             return L((long) d);
         }
         if (x instanceof String) return parseInt((String) x, 10);
@@ -837,7 +1326,12 @@ final class PyBuiltins {
             long v = Long.parseLong(clean.toString(), radix);
             return L(neg ? -v : v);
         } catch (NumberFormatException e) {
-            throw err("OverflowError", "integer too large for J2ME (64-bit): " + PyFmt.quote(raw));
+            try {                                                       // [3.1.2] too big for 64 bits: big integer
+                BigInt bv = BigInt.parse(clean.toString(), radix);
+                return PythonInterpreter.norm(neg ? bv.neg() : bv);
+            } catch (NumberFormatException e2) {
+                throw err("ValueError", "invalid literal for int() with base " + radix + ": " + PyFmt.quote(raw));
+            }
         }
     }
 
@@ -845,6 +1339,11 @@ final class PyBuiltins {
         if (a.length == 0) return new Double(0.0);
         Object x = a[0];
         if (x instanceof Double) return x;
+        if (x instanceof BigInt) {
+            double d = ((BigInt) x).toDouble();
+            if (Double.isInfinite(d)) throw err("OverflowError", "int too large to convert to float");
+            return new Double(d);
+        }
         if (x instanceof Long || x instanceof Boolean) return new Double(PyOps.num(x));
         if (x instanceof String) {
             String s = ((String) x).trim();
@@ -968,7 +1467,7 @@ final class PyBuiltins {
         }
         if (t instanceof PyBuiltin && ((PyBuiltin) t).isType) {
             String n = ((PyBuiltin) t).name;
-            if (n.equals("int"))       return o instanceof Long || o instanceof Boolean;
+            if (n.equals("int"))       return o instanceof Long || o instanceof Boolean || o instanceof BigInt;
             if (n.equals("float"))     return o instanceof Double;
             if (n.equals("str"))       return o instanceof String;
             if (n.equals("bool"))      return o instanceof Boolean;
@@ -1135,7 +1634,7 @@ final class PyBuiltins {
 
     private Object toIntResult(double d) {
         if (d != d || Math.abs(d) == Double.POSITIVE_INFINITY) throw err("OverflowError", "cannot convert float infinity or NaN to integer");
-        if (Math.abs(d) >= 9.2e18) throw err("OverflowError", "result too large for J2ME integers");
+        if (Math.abs(d) >= 9.2e18) return PythonInterpreter.norm(BigInt.fromDouble(d));
         return L((long) d);
     }
 
@@ -1203,6 +1702,11 @@ final class PyBuiltins {
             }
             case M_FABS:    return new Double(Math.abs(dbl(a[0])));
             case M_GCD: {
+                if (a[0] instanceof BigInt || a[1] instanceof BigInt) {         // [3.1.2]
+                    Object x = abs(a[0]), y = abs(a[1]);
+                    while (in.truthy(y)) { Object t = in.binop(PyNode.MOD, x, y); x = y; y = t; }
+                    return x;
+                }
                 long x = Math.abs(intArg(a[0]));
                 long y = Math.abs(intArg(a[1]));
                 while (y != 0) { long t = x % y; x = y; y = t; }
@@ -1211,6 +1715,7 @@ final class PyBuiltins {
             case M_FACTORIAL: {
                 long n = intArg(a[0]);
                 if (n < 0) throw err("ValueError", "factorial() not defined for negative values");
+                if (n > 5000) throw err("OverflowError", "factorial() argument too large for a phone (max 5000)");
                 Object r = L(1);
                 for (long i = 2; i <= n; i++) r = in.binop(PyNode.MUL, r, L(i));
                 return r;
@@ -1231,6 +1736,85 @@ final class PyBuiltins {
                 double q = x / y;
                 return new Double(x - (q < 0 ? Math.ceil(q) : Math.floor(q)) * y);
             }
+            default:
+                throw err("RuntimeError", "unknown math function");
+        }
+    }
+
+    /** [3.1.2] isqrt, comb, perm, lcm, sinh..., fsum, prod (big integers aware). */
+    private Object mathCall2(int id, Object[] a) {
+        need(a, (id == M_COMB || id == M_PERM || id == M_LCM || id == M_COPYSIGN) ? 2 : 1, "math function");
+        switch (id) {
+            case M_ISQRT: {
+                if (!PythonInterpreter.isIntLike(a[0])) throw err("TypeError", "isqrt() argument must be an integer");
+                BigInt n = PythonInterpreter.big(a[0]);
+                if (n.sign < 0) throw err("ValueError", "isqrt() argument must be nonnegative");
+                if (n.isZero()) return L(0);
+                BigInt two = BigInt.fromLong(2);
+                BigInt x = BigInt.fromDouble(Math.floor(Math.sqrt(n.toDouble()) + 1));      // start at or above the root
+                if (Double.isInfinite(n.toDouble())) x = BigInt.fromLong(10).pow(n.toString().length() / 2 + 1);
+                while (true) {                                                             // Newton: y = (x + n / x) / 2
+                    BigInt y = x.add(n.divmod(x)[0]).divmod(two)[0];
+                    if (y.cmp(x) >= 0) break;
+                    x = y;
+                }
+                return PythonInterpreter.norm(x);
+            }
+            case M_COMB: case M_PERM: {
+                long n = intArg(a[0]);
+                long k = a.length > 1 && a[1] != PythonInterpreter.NONE ? intArg(a[1]) : n;
+                if (n < 0 || k < 0) throw err("ValueError", "n and k must be non-negative");
+                if (k > n) return L(0);
+                if (id == M_COMB && k > n - k) k = n - k;
+                if (k > 20000) throw err("OverflowError", "k too large for a phone");
+                Object r = L(1);
+                for (long i = 0; i < k; i++) {
+                    r = in.binop(PyNode.MUL, r, L(n - i));
+                    if (id == M_COMB) r = in.binop(PyNode.FDIV, r, L(i + 1));
+                }
+                return r;
+            }
+            case M_LCM: {
+                Object x = abs(a[0]), y = abs(a[1]);
+                if (!in.truthy(x) || !in.truthy(y)) return L(0);
+                Object p = in.binop(PyNode.MUL, x, y);
+                Object gx = x, gy = y;
+                while (in.truthy(gy)) { Object t = in.binop(PyNode.MOD, gx, gy); gx = gy; gy = t; }
+                return in.binop(PyNode.FDIV, p, gx);
+            }
+            case M_SINH: { double x = dbl(a[0]); return new Double((PyMath.exp(x) - PyMath.exp(-x)) / 2); }
+            case M_COSH: { double x = dbl(a[0]); return new Double((PyMath.exp(x) + PyMath.exp(-x)) / 2); }
+            case M_TANH: {
+                double x = dbl(a[0]);
+                if (x > 20) return new Double(1.0);
+                if (x < -20) return new Double(-1.0);
+                double e2 = PyMath.exp(2 * x);
+                return new Double((e2 - 1) / (e2 + 1));
+            }
+            case M_COPYSIGN: {
+                double x = Math.abs(dbl(a[0])), y = dbl(a[1]);
+                return new Double(y < 0 || (y == 0 && 1 / y < 0) ? -x : x);
+            }
+            case M_ISFINITE: { double x = dbl(a[0]); return B(!(x != x) && !Double.isInfinite(x)); }
+            case M_FSUM: {
+                Vector v = in.toVec(a[0]);
+                double s = 0, c = 0;                                                       // Kahan summation
+                for (int i = 0; i < v.size(); i++) {
+                    double y = dbl(v.elementAt(i)) - c;
+                    double t = s + y;
+                    c = (t - s) - y;
+                    s = t;
+                }
+                return new Double(s);
+            }
+            case M_PROD: {
+                Vector v = in.toVec(a[0]);
+                Object r = a.length > 1 ? a[1] : L(1);
+                for (int i = 0; i < v.size(); i++) r = in.binop(PyNode.MUL, r, v.elementAt(i));
+                return r;
+            }
+            case M_LOG1P: { double x = dbl(a[0]); if (x <= -1) throw domain(); return new Double(Math.abs(x) < 1e-5 ? x - x * x / 2 + x * x * x / 3 : PyMath.log(1 + x)); }
+            case M_EXPM1: { double x = dbl(a[0]); return new Double(Math.abs(x) < 1e-5 ? x + x * x / 2 + x * x * x / 6 : PyMath.exp(x) - 1); }
             default:
                 throw err("RuntimeError", "unknown math function");
         }
@@ -1375,8 +1959,15 @@ final class PyBuiltins {
         if (o instanceof PyDict) return DICT_M;
         if (o instanceof PySet) return SET_M;
         if (o instanceof PyTuple) return TUPLE_M;
+        if (o instanceof PyGen) return GEN_M;
+        if (o instanceof Long || o instanceof BigInt || o instanceof Boolean) return INT_M;       // [3.1.2]
+        if (o instanceof Double) return FLOAT_M;
         return null;
     }
+
+    private static final String[] INT_M = { "bit_length", "conjugate", "real", "imag", "numerator", "denominator", "is_integer" };
+    private static final String[] FLOAT_M = { "is_integer" };
+    private static final String[] GEN_M = { "send", "close", "__next__", "__iter__" };
 
     boolean hasMethod(Object o, String name) {
         String[] ms = methodNames(o);
@@ -1391,6 +1982,24 @@ final class PyBuiltins {
         if (self instanceof PyDict) return dictMethod((PyDict) self, name, a, kw);
         if (self instanceof PySet) return setMethod((PySet) self, name, a);
         if (self instanceof PyTuple) return tupleMethod((PyTuple) self, name, a);
+        if (self instanceof PyGen) {                                              // [3.1.2] generator methods
+            PyGen g = (PyGen) self;
+            if (name.equals("send")) { need(a, 1, "send"); return g.send(a[0]); }
+            if (name.equals("close")) { g.close(); return PythonInterpreter.NONE; }
+            if (name.equals("__next__")) {
+                Object r = g.next();
+                if (r == null) throw err("StopIteration", "");
+                return r;
+            }
+            if (name.equals("__iter__")) return self;
+        }
+        if (PythonInterpreter.isIntLike(self)) {                                  // [3.1.2] int methods
+            if (name.equals("bit_length")) return L(PythonInterpreter.big(self).bitLength());
+            if (name.equals("conjugate") || name.equals("real") || name.equals("numerator")) return self instanceof Boolean ? L(PythonInterpreter.asLong(self)) : self;
+            if (name.equals("imag")) return L(0);
+            if (name.equals("denominator")) return L(1);
+            if (name.equals("is_integer")) return Boolean.TRUE;
+        }
         if (self instanceof Double && name.equals("is_integer")) {
             double d = ((Double) self).doubleValue();
             return B(d == Math.floor(d) && Math.abs(d) != Double.POSITIVE_INFINITY);

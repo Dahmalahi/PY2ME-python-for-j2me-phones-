@@ -55,6 +55,8 @@ final class PyNode {
     static final int FROM    = 50;  // name = module, names = items (null = *), names2 = aliases
     static final int WITH    = 51;  // a = context expr, b = target or null, list = body
     static final int BLOCK   = 52;  // list
+    static final int YIELD   = 53;  // a (may be null), op = 1 for "yield from"   [3.1.1]
+    static final int NAMED   = 54;  // name := a                                   [3.1.1]
 
     // ---- binary / unary operators -----------------------------------
     static final int ADD = 1, SUB = 2, MUL = 3, DIV = 4, FDIV = 5, MOD = 6, POW = 7,
@@ -90,4 +92,5 @@ final class PyParams {
     PyNode[] defaults;   // same length as names, null entries = required
     String varArg;       // *args name or null
     String kwArg;        // **kwargs name or null
+    int nPos = -1;       // [3.1.1] params that take positional args (-1 = all); keyword-only after * 
 }

@@ -1392,6 +1392,6 @@ final class PyLibs {
         if (name.equals("sys")) return SYS;
         if (name.equals("os")) return OS;
         if (name.equals("_pyio")) return PYIO;
-        return null;
+        return PyCompat.source(name);                 // [3.1.1] string, json, collections, ...
     }
 }

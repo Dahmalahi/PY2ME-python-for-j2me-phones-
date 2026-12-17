@@ -1,6 +1,5 @@
 import java.util.Vector;
 import javax.microedition.lcdui.Graphics;
-import javax.microedition.lcdui.TextField;
 
 /**
  * Settings-style page: rows of text fields (open the phone's native text box),

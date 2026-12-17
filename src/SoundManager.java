@@ -22,7 +22,7 @@ public class SoundManager implements PythonInterpreter.SoundHost, PlayerListener
 
     private static final int MAX_SOUNDS = 12;
 
-    private final FileManager files;
+    private FileManager files;
     private final Vector slots = new Vector();         // Slot or null (free)
     private String lastError = "";
 
@@ -31,6 +31,11 @@ public class SoundManager implements PythonInterpreter.SoundHost, PlayerListener
         FileConnection fc;                              // kept open while streaming from storage
         InputStream stream;
         int level = 100;
+    }
+
+    /** [3.1.1] Packages read their sounds from their sandbox folder. */
+    public synchronized void setFiles(FileManager f) {
+        if (f != null) files = f;
     }
 
     public SoundManager(FileManager files) {

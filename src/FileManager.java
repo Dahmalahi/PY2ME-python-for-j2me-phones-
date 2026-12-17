@@ -34,6 +34,37 @@ public class FileManager implements PythonInterpreter.FileManager {
     private static final int MAX_READ = 6 * 1024 * 1024;
 
     private String baseDir;          // always ends with '/', null = no usable storage
+    private boolean jailed = false;  // [3.1.1] sandbox: only paths inside baseDir
+
+    /**
+     * [3.1.1] Sandbox copy for the test runner: storage folder = &lt;storage&gt;/sandbox/&lt;name&gt;/,
+     * absolute paths and changing the root are refused, so a tested app cannot touch other files.
+     */
+    public FileManager(FileManager base, String name) {
+        StringBuffer sb = new StringBuffer();
+        for (int i = 0; i < name.length() && sb.length() < 40; i++) {
+            char c = name.charAt(i);
+            sb.append(((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') ? c : '_');
+        }
+        if (sb.length() == 0) sb.append("app");
+        jailed = true;
+        if (base.baseDir != null) {
+            baseDir = base.baseDir + "sandbox/" + sb.toString() + "/";
+            mkdirs(baseDir);
+        }
+    }
+
+    public boolean isJailed() { return jailed; }
+
+    /** [3.1.1] Same storage, rooted at a sub-folder (used to pack a project folder). */
+    public FileManager sub(String dir) {
+        return new FileManager(baseDir == null ? null : baseDir + (dir.endsWith("/") ? dir : dir + "/"), jailed);
+    }
+
+    private FileManager(String dir, boolean jail) {
+        baseDir = dir;
+        jailed = jail;
+    }
 
     public FileManager() {
         String saved = loadSavedRoot();
@@ -55,6 +86,7 @@ public class FileManager implements PythonInterpreter.FileManager {
 
     /** Makes `raw` the storage folder ("e:/py2me", "file:///e:/py2me/" ...). Returns a message. */
     public String setBaseDir(String raw) {
+        if (jailed) return "Error: the sandbox cannot change the storage folder.";
         String url = normalizeDir(raw);
         if (url == null || url.equals(ROOTS_URL)) return "Error: invalid folder. Example: file:///e:/py2me/";
         String err = mkdirs(url);
@@ -83,6 +115,7 @@ public class FileManager implements PythonInterpreter.FileManager {
     /** All file system roots of the phone as URLs ("file:///e:/"). */
     public String[] listRoots() {
         Vector v = new Vector();
+        if (jailed) return new String[0];
         try {
             Enumeration roots = FileSystemRegistry.listRoots();
             while (roots.hasMoreElements()) v.addElement(ROOTS_URL + roots.nextElement());
@@ -205,7 +238,7 @@ public class FileManager implements PythonInterpreter.FileManager {
         if (name == null) return null;
         String n = name.trim().replace('\\', '/');
         if (n.length() == 0) return null;
-        if (looksAbsolute(n)) return normalizeAbs(n);       // external file: used as given
+        if (looksAbsolute(n)) return jailed ? null : normalizeAbs(n);   // external file (refused in the sandbox)
         if (baseDir == null || hasDotDot(n)) return null;
         while (n.startsWith("./")) n = n.substring(2);
         while (n.startsWith("/")) n = n.substring(1);
@@ -273,11 +306,44 @@ public class FileManager implements PythonInterpreter.FileManager {
         if (u == null) return null;
         byte[] b = getBytes(u);
         if (b == null) return null;
-        try {
-            return new String(b, ENCODING);
-        } catch (Exception e) {
-            return null;
+        return decodeText(b);
+    }
+
+    /**
+     * [3.1.1] UTF-8 when the bytes are valid UTF-8 (BOM removed), else ISO-8859-1 / Windows-1252.
+     * Old phone editors and PC tools often save Latin-1; decoding it as UTF-8 used to break scripts.
+     */
+    static String decodeText(byte[] b) {
+        int n = b.length;
+        int i = (n >= 3 && (b[0] & 255) == 0xEF && (b[1] & 255) == 0xBB && (b[2] & 255) == 0xBF) ? 3 : 0;
+        StringBuffer sb = new StringBuffer(n);
+        boolean ok = true;
+        int j = i;
+        while (j < n) {
+            int c = b[j] & 255;
+            if (c < 0x80) { sb.append((char) c); j++; continue; }
+            int need = (c >= 0xF0 && c < 0xF8) ? 3 : (c >= 0xE0) ? 2 : (c >= 0xC2 && c < 0xE0) ? 1 : -1;
+            if (need < 0 || j + need >= n) { ok = false; break; }
+            int v = c & (need == 1 ? 0x1F : need == 2 ? 0x0F : 0x07);
+            for (int k = 1; k <= need; k++) {
+                if (j + k >= n) { ok = false; break; }
+                int d = b[j + k] & 255;
+                if ((d & 0xC0) != 0x80) { ok = false; break; }
+                v = (v << 6) | (d & 0x3F);
+            }
+            if (!ok) break;
+            if (v >= 0x10000) {
+                v -= 0x10000;
+                sb.append((char) (0xD800 + (v >> 10))).append((char) (0xDC00 + (v & 0x3FF)));
+            } else {
+                sb.append((char) v);
+            }
+            j += need + 1;
         }
+        if (ok) return sb.toString();
+        sb.setLength(0);
+        for (j = i; j < n; j++) sb.append((char) (b[j] & 255));
+        return sb.toString();
     }
 
     /** Appends the text and a newline (file_append). */

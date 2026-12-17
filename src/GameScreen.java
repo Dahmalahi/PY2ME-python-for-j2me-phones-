@@ -30,7 +30,9 @@ public class GameScreen extends GameCanvas
     private volatile boolean running = false;
     private volatile boolean finished = false;
 
-    private final Graphics g;
+    private final Graphics g;               // the screen
+    private Graphics dg;                    // [3.1.1] where gfx_* draws: screen or an off-screen image
+    private int dw, dh;                     // size of that target
     private int color = 0xFFFFFF;
     private final Font textFont = Font.getDefaultFont();   // font used by gfx_text
 
@@ -67,6 +69,7 @@ public class GameScreen extends GameCanvas
         this.code = code;
         this.frameMs = 1000L / Math.max(5, targetFps);
         this.g = getGraphics();
+        this.dg = g;
         setFullScreenMode(true);
         addCommand(stopCmd);
         addCommand(backCmd);
@@ -91,8 +94,9 @@ public class GameScreen extends GameCanvas
     public void start() {
         if (running) return;
         running = true;
-        interpreter = new PythonInterpreter(this, this, midlet.getFileManager());
+        interpreter = new PythonInterpreter(this, this, midlet.runFiles());     // [3.1.1] sandbox aware
         interpreter.setSoundHost(midlet.getSoundManager());
+        interpreter.setBundle(midlet.runBundle());
         Thread t = new Thread(this);
         t.setPriority(Thread.NORM_PRIORITY);
         t.start();
@@ -176,29 +180,29 @@ public class GameScreen extends GameCanvas
     // ---- GfxHost ------------------------------------------------------------------
 
     public void clear(int c) {
-        g.setColor(c);
-        g.fillRect(0, 0, getWidth(), getHeight());
-        g.setColor(color);
+        dg.setColor(c);
+        dg.fillRect(0, 0, tw(), th());
+        dg.setColor(color);
     }
 
     public void setColor(int c) {
         color = c;
-        g.setColor(c);
+        dg.setColor(c);
     }
 
-    public void fillRect(int x, int y, int w, int h) { g.fillRect(x, y, w, h); }
+    public void fillRect(int x, int y, int w, int h) { dg.fillRect(x, y, w, h); }
 
-    public void drawRect(int x, int y, int w, int h) { g.drawRect(x, y, w, h); }
+    public void drawRect(int x, int y, int w, int h) { dg.drawRect(x, y, w, h); }
 
-    public void fillArc(int x, int y, int w, int h, int start, int arc) { g.fillArc(x, y, w, h, start, arc); }
+    public void fillArc(int x, int y, int w, int h, int start, int arc) { dg.fillArc(x, y, w, h, start, arc); }
 
-    public void drawArc(int x, int y, int w, int h, int start, int arc) { g.drawArc(x, y, w, h, start, arc); }
+    public void drawArc(int x, int y, int w, int h, int start, int arc) { dg.drawArc(x, y, w, h, start, arc); }
 
-    public void drawLine(int x1, int y1, int x2, int y2) { g.drawLine(x1, y1, x2, y2); }
+    public void drawLine(int x1, int y1, int x2, int y2) { dg.drawLine(x1, y1, x2, y2); }
 
     public void drawString(String s, int x, int y) {
-        g.setFont(textFont);
-        g.drawString(s, x, y, Graphics.TOP | Graphics.LEFT);
+        dg.setFont(textFont);
+        dg.drawString(s, x, y, Graphics.TOP | Graphics.LEFT);
     }
 
     public int stringWidth(String s) { return textFont.stringWidth(s); }
@@ -206,18 +210,116 @@ public class GameScreen extends GameCanvas
     public int fontHeight() { return textFont.getHeight(); }
 
     public void drawPixel(int x, int y, int c) {
-        g.setColor(c);
-        g.drawLine(x, y, x, y);
-        g.setColor(color);
+        dg.setColor(c);
+        dg.drawLine(x, y, x, y);
+        dg.setColor(color);
     }
 
-    public void setClip(int x, int y, int w, int h) { g.setClip(x, y, w, h); }
+    public void setClip(int x, int y, int w, int h) { dg.setClip(x, y, w, h); }
 
-    public void resetClip() { g.setClip(0, 0, getWidth(), getHeight()); }
+    public void resetClip() { dg.setClip(0, 0, tw(), th()); }
 
-    public int width() { return getWidth(); }
+    public int width() { return tw(); }
 
-    public int height() { return getHeight(); }
+    public int height() { return th(); }
+
+    // ---- [3.1.1] triangles, off-screen images, drawing target ----
+
+    private int tw() { return dg == g ? getWidth() : dw; }
+
+    private int th() { return dg == g ? getHeight() : dh; }
+
+    public void fillTriangle(int x1, int y1, int x2, int y2, int x3, int y3) {
+        dg.fillTriangle(x1, y1, x2, y2, x3, y3);
+    }
+
+    public int newImage(int w, int h) {
+        if (w < 1 || h < 1 || w > 1024 || h > 1024) return -1;
+        try {
+            Image img = Image.createImage(w, h);
+            Graphics ig = img.getGraphics();
+            ig.setColor(0);
+            ig.fillRect(0, 0, w, h);
+            images.addElement(img);
+            return images.size() - 1;
+        } catch (OutOfMemoryError e) {
+            return -1;
+        } catch (RuntimeException e) {
+            return -1;
+        }
+    }
+
+    public int copyImage(int id) {
+        if (id < 0 || id >= images.size() || images.elementAt(id) == null) return -1;
+        Image src = (Image) images.elementAt(id);
+        int n = newImage(src.getWidth(), src.getHeight());
+        if (n < 0) return -1;
+        ((Image) images.elementAt(n)).getGraphics().drawImage(src, 0, 0, Graphics.TOP | Graphics.LEFT);
+        return n;
+    }
+
+    public void freeImage(int id) {
+        if (id < 0 || id >= images.size()) return;
+        if (images.elementAt(id) == null) return;
+        if (dg != g && images.elementAt(id) != null && dw > 0) {
+            // freeing the current target: go back to the screen first
+            setTarget(-1);
+        }
+        images.setElementAt(null, id);
+    }
+
+    public javax.microedition.lcdui.Graphics graphics() { return dg; }
+
+    public int[] imageRGB(int id) {
+        if (id < 0 || id >= images.size() || images.elementAt(id) == null) return null;
+        Image im = (Image) images.elementAt(id);
+        int w = im.getWidth(), h = im.getHeight();
+        try {
+            int[] p = new int[w * h];
+            im.getRGB(p, 0, w, 0, 0, w, h);
+            return p;
+        } catch (OutOfMemoryError e) {
+            return null;
+        }
+    }
+
+    public void drawRGB(int[] argb, int x, int y, int w, int h) {
+        dg.drawRGB(argb, 0, w, x, y, w, h, true);
+    }
+
+    private final Hashtable iconIds = new Hashtable();          // "icon:size:color" -> image id
+
+    public int iconImage(int icon, int size, int color) {
+        if (icon < 0 || icon >= Theme.iconCount()) return -1;
+        if (size < 8) size = 8;
+        if (size > 128) size = 128;
+        String k = icon + ":" + size + ":" + color;
+        Integer have = (Integer) iconIds.get(k);
+        if (have != null && have.intValue() < images.size() && images.elementAt(have.intValue()) != null) return have.intValue();
+        try {
+            images.addElement(Theme.icon(icon, size, color));
+            iconIds.put(k, new Integer(images.size() - 1));
+            return images.size() - 1;
+        } catch (RuntimeException e) {
+            return -1;
+        } catch (OutOfMemoryError e) {
+            return -1;
+        }
+    }
+
+    public void setTarget(int id) {
+        if (id < 0 || id >= images.size() || images.elementAt(id) == null) {
+            dg = g;
+            dg.setColor(color);
+            return;
+        }
+        Image img = (Image) images.elementAt(id);
+        if (!img.isMutable()) return;                 // loaded images cannot be drawn on: use copyImage
+        dg = img.getGraphics();
+        dw = img.getWidth();
+        dh = img.getHeight();
+        dg.setColor(color);
+    }
 
     public int keyStates() { return actionBits; }
 
@@ -251,7 +353,7 @@ public class GameScreen extends GameCanvas
         Image img = null;
         if (jarFirst) img = jarImage(path);
         if (img == null) {
-            FileManager fm = midlet.getFileManager();
+            FileManager fm = midlet.runFiles();              // [3.1.1] package assets live in the sandbox
             byte[] data = (fm != null) ? fm.readBytes(path) : null;
             if (data != null) {
                 try {
@@ -276,16 +378,16 @@ public class GameScreen extends GameCanvas
     }
 
     public int imageWidth(int id) {
-        return (id < 0 || id >= images.size()) ? 0 : ((Image) images.elementAt(id)).getWidth();
+        return (id < 0 || id >= images.size() || images.elementAt(id) == null) ? 0 : ((Image) images.elementAt(id)).getWidth();
     }
 
     public int imageHeight(int id) {
-        return (id < 0 || id >= images.size()) ? 0 : ((Image) images.elementAt(id)).getHeight();
+        return (id < 0 || id >= images.size() || images.elementAt(id) == null) ? 0 : ((Image) images.elementAt(id)).getHeight();
     }
 
     public void drawImage(int id, int x, int y) {
-        if (id < 0 || id >= images.size()) return;
-        g.drawImage((Image) images.elementAt(id), x, y, Graphics.TOP | Graphics.LEFT);
+        if (id < 0 || id >= images.size() || images.elementAt(id) == null) return;
+        dg.drawImage((Image) images.elementAt(id), x, y, Graphics.TOP | Graphics.LEFT);
     }
 
     /** gfx_repaint(): show the frame, then wait for the rest of the frame budget. */
@@ -297,6 +399,7 @@ public class GameScreen extends GameCanvas
             }
         }
         if (!running) return;
+        dg = g;                                        // [3.1.1] a frame is always presented from the screen
         long start = System.currentTimeMillis();
 
         frames++;

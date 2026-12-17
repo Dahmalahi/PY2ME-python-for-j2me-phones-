@@ -8,6 +8,7 @@ final class PyTok {
     final String s;
     final int line;
     long iv;      // INT value; for STR/FSTR: 1 if raw
+    BigInt bv;    // [3.1.2] INT value when it does not fit in 64 bits
     double dv;    // FLOAT value
 
     PyTok(int type, String s, int line) {
@@ -44,10 +45,10 @@ final class PyLexer {
     private final int[] indents = new int[100];
     private int nInd = 1;                        // indents[0] == 0
 
-    private static final String[] OPS3 = { "**=", "//=", ">>=", "<<=" };
+    private static final String[] OPS3 = { "**=", "//=", ">>=", "<<=", "..." };
     private static final String[] OPS2 = {
         "**", "//", ">>", "<<", "<=", ">=", "==", "!=", "+=", "-=", "*=", "/=",
-        "%=", "&=", "|=", "^=", "->"
+        "%=", "&=", "|=", "^=", "->", ":=", "<>", "@="
     };
     private static final String OPS1 = "+-*/%<>=&|^~@:;,.()[]{}";
 
@@ -72,6 +73,13 @@ final class PyLexer {
             if (c == '\r') {
                 if (i + 1 < n && s.charAt(i + 1) == '\n') continue;
                 sb.append('\n');
+            } else if (c == '\u2028' || c == '\u2029' || c == '\u0085') {
+                sb.append('\n');            // [3.1.1] Symbian/S40 text boxes use these as line breaks
+            } else if (c == '\u00A0' || c == '\u2007' || c == '\u202F' || c == '\u3000'
+                       || (c >= '\u2000' && c <= '\u200A')) {
+                sb.append(' ');              // [3.1.1] non-breaking / typographic spaces from web copy-paste
+            } else if (c == '\u200B' || c == '\u200C' || c == '\u200D' || c == '\u2060') {
+                // [3.1.1] zero-width characters: dropped
             } else if (c != '\uFEFF') {
                 sb.append(c);
             }
@@ -88,7 +96,12 @@ final class PyLexer {
     private static boolean isDigit(char c) { return c >= '0' && c <= '9'; }
 
     private static boolean isNameStart(char c) {
-        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c > 127;
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || (c > 127 && !isSmartQuote(c));
+    }
+
+    /** [3.1.1] Curly quotes typed by phone keyboards / copied from the web. */
+    static boolean isSmartQuote(char c) {
+        return c == '\u201C' || c == '\u201D' || c == '\u2018' || c == '\u2019' || c == '\u00AB' || c == '\u00BB';
     }
 
     private static boolean isNameChar(char c) { return isNameStart(c) || isDigit(c); }
@@ -168,6 +181,7 @@ final class PyLexer {
                 continue;
             }
             if (c == '"' || c == '\'') { stringTok(""); continue; }
+            if (isSmartQuote(c)) { smartString(); continue; }
             operator();
         }
 
@@ -215,7 +229,7 @@ final class PyLexer {
                 try {
                     t.iv = Long.parseLong(digits, radix);
                 } catch (NumberFormatException e) {
-                    throw new PySyntaxError("integer literal too large", line);
+                    t.bv = BigInt.parse(digits, radix);                 // [3.1.2] big integer literal
                 }
                 return;
             }
@@ -251,7 +265,7 @@ final class PyLexer {
             try {
                 t.iv = Long.parseLong(text);
             } catch (NumberFormatException e) {
-                throw new PySyntaxError("integer literal too large (no big integers on J2ME)", line);
+                t.bv = BigInt.parse(text, 10);                          // [3.1.2] big integer literal
             }
         }
     }
@@ -301,6 +315,63 @@ final class PyLexer {
         PyTok t = new PyTok(fmt ? PyTok.FSTR : PyTok.STR, text, startLine);
         t.iv = raw ? 1 : 0;
         toks.addElement(t);
+    }
+
+    /** [3.1.1] A string delimited by curly quotes: closes on any curly or straight double/single quote. */
+    private void smartString() {
+        int startLine = line;
+        pos++;
+        StringBuffer sb = new StringBuffer();
+        while (pos < len) {
+            char c = src.charAt(pos);
+            if (isSmartQuote(c) || c == '"') { pos++; PyTok t = new PyTok(PyTok.STR, unescape(sb.toString()), startLine); toks.addElement(t); return; }
+            if (c == '\n') throw new PySyntaxError("EOL while scanning string literal (curly quotes)", line);
+            if (c == '\\' && pos + 1 < len) { sb.append(c).append(src.charAt(pos + 1)); pos += 2; continue; }
+            sb.append(c);
+            pos++;
+        }
+        throw new PySyntaxError("unterminated string literal", startLine);
+    }
+
+    /**
+     * [3.1.1] Copy of the source without comments (string aware); line numbers are kept.
+     * Used by the .p2c packager.
+     */
+    static String stripComments(String s) {
+        String src = normalize(s);
+        StringBuffer out = new StringBuffer(src.length());
+        int n = src.length();
+        int i = 0;
+        while (i < n) {
+            char c = src.charAt(i);
+            if (c == '#') {
+                while (i < n && src.charAt(i) != '\n') i++;
+                while (out.length() > 0 && out.charAt(out.length() - 1) == ' ') out.setLength(out.length() - 1);
+                continue;
+            }
+            if (c == '"' || c == '\'') {
+                boolean triple = i + 2 < n && src.charAt(i + 1) == c && src.charAt(i + 2) == c;
+                int qlen = triple ? 3 : 1;
+                out.append(src.substring(i, i + qlen));
+                i += qlen;
+                while (i < n) {
+                    char d = src.charAt(i);
+                    if (d == '\\' && i + 1 < n) { out.append(d).append(src.charAt(i + 1)); i += 2; continue; }
+                    if (d == c && (!triple || (i + 2 < n && src.charAt(i + 1) == c && src.charAt(i + 2) == c))) {
+                        out.append(src.substring(i, i + qlen));
+                        i += qlen;
+                        break;
+                    }
+                    if (d == '\n' && !triple) break;
+                    out.append(d);
+                    i++;
+                }
+                continue;
+            }
+            out.append(c);
+            i++;
+        }
+        return out.toString();
     }
 
     /** Process backslash escapes of a (non-raw) string body. */
@@ -363,7 +434,7 @@ final class PyLexer {
             String two = src.substring(pos, pos + 2);
             for (int i = 0; i < OPS2.length; i++) {
                 if (two.equals(OPS2[i])) {
-                    add(PyTok.OP, two);
+                    add(PyTok.OP, two.equals("<>") ? "!=" : two);      // [3.1.1] Python 2 '<>' 
                     pos += 2;
                     return;
                 }

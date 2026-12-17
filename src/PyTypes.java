@@ -202,6 +202,7 @@ final class PyFunc {
     PyNode exprBody;           // lambda
     PyScope closure;
     PyClass owner;             // class this function was defined in
+    boolean isGen;             // [3.1.1] contains yield: runs eagerly, returns an iterator
 }
 
 final class PyClass {
@@ -340,10 +341,11 @@ final class PyOps {
     }
 
     static boolean isNum(Object o) {
-        return o instanceof Long || o instanceof Double || o instanceof Boolean;
+        return o instanceof Long || o instanceof Double || o instanceof Boolean || o instanceof BigInt;
     }
 
     static double num(Object o) {
+        if (o instanceof BigInt) return ((BigInt) o).toDouble();
         if (o instanceof Long) return ((Long) o).doubleValue();
         if (o instanceof Double) return ((Double) o).doubleValue();
         return ((Boolean) o).booleanValue() ? 1.0 : 0.0;
@@ -353,6 +355,7 @@ final class PyOps {
         if (a == b) return true;
         if (isNum(a) && isNum(b)) {
             if (a instanceof Double || b instanceof Double) return num(a) == num(b);
+            if (a instanceof BigInt || b instanceof BigInt) return PythonInterpreter.big(a).equals(PythonInterpreter.big(b));
             return PythonInterpreter.asLong(a) == PythonInterpreter.asLong(b);
         }
         if (a instanceof String) return a.equals(b);

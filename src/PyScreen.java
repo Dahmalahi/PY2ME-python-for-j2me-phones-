@@ -1,6 +1,5 @@
 import javax.microedition.lcdui.Canvas;
 import javax.microedition.lcdui.Graphics;
-import javax.microedition.lcdui.Image;
 
 /**
  * Base of every screen: one Canvas with the same "page shape" everywhere -
@@ -11,6 +10,9 @@ import javax.microedition.lcdui.Image;
  * (spinner + message) can be shown while a background job runs.
  */
 abstract class PyScreen extends Canvas {
+    /** Last error swallowed by a background job (diagnostics only). */
+    static RuntimeException lastJobError = null;
+
 
     protected final PythonIDE ide;
     protected String title;
@@ -191,7 +193,7 @@ abstract class PyScreen extends Canvas {
                 try {
                     job.run();
                 } catch (RuntimeException e) {
-                    // the job reports its own errors through its result; keep the UI alive
+                    lastJobError = e;   // the job reports its own errors through its result; keep the UI alive
                 }
                 ide.later(new Runnable() {
                     public void run() {

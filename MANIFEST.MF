@@ -2,6 +2,7 @@ Manifest-Version: 1.0
 MIDlet-1: PY2ME, /Py2ME.png, PythonIDE
 MIDlet-Name: PY2ME
 MIDlet-Vendor: DASH ANIMATION V2
-MIDlet-Version: 3.1.0
+MIDlet-Version: 3.1.2
 MicroEdition-Configuration: CLDC-1.1
 MicroEdition-Profile: MIDP-2.0
+MIDlet-Permissions-Opt: javax.microedition.io.Connector.http, javax.microedition.io.Connector.file.read, javax.microedition.io.Connector.file.write

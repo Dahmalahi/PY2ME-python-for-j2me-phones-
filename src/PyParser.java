@@ -5,6 +5,7 @@ final class PyParser {
 
     private final PyTok[] t;
     private int p = 0;
+    private int yields = 0;          // [3.1.1] yield count inside the def being parsed
 
     private static final String[] KEYWORDS = {
         "and", "as", "assert", "break", "class", "continue", "def", "del", "elif", "else",
@@ -109,6 +110,11 @@ final class PyParser {
             if (s.equals("class")) { out.addElement(classStmt(null)); return; }
             if (s.equals("try"))   { out.addElement(tryStmt()); return; }
             if (s.equals("with"))  { out.addElement(withStmt()); return; }
+            if (s.equals("async") && (peek(1).isName("def") || peek(1).isName("for") || peek(1).isName("with"))) {
+                p++;                                   // [3.1.1] async treated as plain (no event loop)
+                statement(out);
+                return;
+            }
         } else if (k.isOp("@")) {
             out.addElement(decorated());
             return;
@@ -193,7 +199,11 @@ final class PyParser {
         n.val = params(")");
         expectOp(")");
         if (isOp("->")) { p++; test(); }
+        int savedYields = yields;
+        yields = 0;
         n.list = block();
+        n.op = yields > 0 ? 1 : 0;                     // [3.1.1] 1 = generator function
+        yields = savedYields;
         n.list3 = decorators;
         return n;
     }
@@ -203,14 +213,21 @@ final class PyParser {
         Vector defs = new Vector();
         String va = null;
         String kw = null;
+        int nPos = -1;
         while (!isOp(end)) {
             if (isOp("*")) {
                 p++;
-                if (cur().type == PyTok.NAME) va = name();
-                else error("bare '*' is not supported");
+                if (nPos < 0) nPos = names.size();
+                if (cur().type == PyTok.NAME) {
+                    va = name();
+                    if (!end.equals(":") && isOp(":")) { p++; test(); }
+                }                                      // [3.1.1] bare '*': keyword-only marker
             } else if (isOp("**")) {
                 p++;
                 kw = name();
+                if (!end.equals(":") && isOp(":")) { p++; test(); }
+            } else if (isOp("/")) {
+                p++;                                   // [3.1.1] positional-only marker: ignored
             } else {
                 String nm = name();
                 if (!end.equals(":") && isOp(":")) { p++; test(); }   // annotation, ignored
@@ -228,6 +245,7 @@ final class PyParser {
         defs.copyInto(pr.defaults);
         pr.varArg = va;
         pr.kwArg = kw;
+        pr.nPos = nPos;
         return pr;
     }
 
@@ -239,7 +257,9 @@ final class PyParser {
         if (isOp("(")) {
             p++;
             while (!isOp(")")) {
-                bases.addElement(test());
+                if (cur().type == PyTok.NAME && peek(1).isOp("=")) { p += 2; test(); }   // [3.1.1] metaclass=...
+                else if (isOp("**")) { p++; test(); }
+                else bases.addElement(test());
                 if (isOp(",")) p++;
                 else break;
             }
@@ -277,6 +297,7 @@ final class PyParser {
             if (!isOp(":")) {
                 h.a = test();
                 if (cur().isName("as")) { p++; h.name = name(); }
+                else if (isOp(",")) { p++; h.name = name(); }          // [3.1.1] Python 2 "except E, e"
             }
             h.list = block();
             hs.addElement(h);
@@ -378,9 +399,65 @@ final class PyParser {
                 }
                 return n;
             }
-            if (s.equals("yield")) error("yield / generators are not supported");
+            if (s.equals("yield")) {
+                PyNode n = node(PyNode.EXPR, k.line);
+                n.a = yieldExpr();
+                return n;
+            }
+            if (s.equals("print") && isPy2Print()) return py2Print();
         }
         return exprStmt();
+    }
+
+    /** [3.1.1] yield / yield from (generators run eagerly, see PythonInterpreter). */
+    private PyNode yieldExpr() {
+        PyNode n = node(PyNode.YIELD);
+        p++;
+        yields++;
+        if (cur().isName("from")) { p++; n.op = 1; n.a = test(); return n; }
+        if (!endOfSimple() && !isOp(")")) n.a = testList();
+        return n;
+    }
+
+    /** [3.1.1] "print x" (Python 2) when print is not followed by ( = . [ etc. */
+    private boolean isPy2Print() {
+        PyTok nx = peek(1);
+        if (nx.type == PyTok.NEWLINE || nx.type == PyTok.EOF) return false;
+        if (nx.type == PyTok.OP) {
+            String o = nx.s;
+            return o.equals(">>") || o.equals("-") || o.equals("{") || o.equals("~");
+        }
+        return nx.type == PyTok.STR || nx.type == PyTok.FSTR || nx.type == PyTok.INT || nx.type == PyTok.FLOAT
+            || (nx.type == PyTok.NAME && !nx.isName("if") && !nx.isName("in") && !nx.isName("is")
+                && !nx.isName("and") && !nx.isName("or") && !nx.isName("for"));
+    }
+
+    private PyNode py2Print() {
+        PyTok k = cur();
+        p++;
+        if (isOp(">>")) { p++; test(); if (isOp(",")) p++; }      // print >>f, x : printed to the console
+        Vector args = new Vector();
+        boolean trailing = false;
+        while (!endOfSimple()) {
+            args.addElement(test());
+            trailing = false;
+            if (isOp(",")) { p++; trailing = true; } else break;
+        }
+        PyNode call = node(PyNode.CALL, k.line);
+        PyNode fn = node(PyNode.NAME, k.line);
+        fn.name = "print";
+        call.a = fn;
+        call.list = toArray(args);
+        if (trailing) {
+            call.names = new String[] { "end" };
+            call.list2 = new PyNode[] { constant(" ", k.line) };
+        } else {
+            call.names = new String[0];
+            call.list2 = new PyNode[0];
+        }
+        PyNode n = node(PyNode.EXPR, k.line);
+        n.a = call;
+        return n;
     }
 
     private PyNode importStmt() {
@@ -465,7 +542,7 @@ final class PyParser {
             PyNode value = null;
             while (isOp("=")) {
                 p++;
-                PyNode nx = testList();
+                PyNode nx = cur().isName("yield") ? yieldExpr() : testList();
                 if (isOp("=")) targets.addElement(nx);
                 else value = nx;
             }
@@ -567,6 +644,13 @@ final class PyParser {
 
     private PyNode test() {
         if (cur().isName("lambda")) return lambda();
+        if (cur().type == PyTok.NAME && peek(1).isOp(":=")) {      // [3.1.1] walrus
+            PyNode n = node(PyNode.NAMED);
+            n.name = name();
+            p++;
+            n.a = test();
+            return n;
+        }
         PyNode e = orTest();
         if (cur().isName("if")) {
             PyTok k = cur();
@@ -898,7 +982,7 @@ final class PyParser {
         switch (k.type) {
             case PyTok.INT:
                 p++;
-                return constant(new Long(k.iv), k.line);
+                return constant(k.bv != null ? (Object) k.bv : (Object) new Long(k.iv), k.line);
             case PyTok.FLOAT:
                 p++;
                 return constant(new Double(k.dv), k.line);
@@ -918,6 +1002,13 @@ final class PyParser {
                 break;
             default:
                 error("invalid syntax");
+        }
+        if (k.isOp("...")) { p++; return constant(PyNone.NONE, k.line); }   // [3.1.1] Ellipsis
+        if (k.isOp("(") && peek(1).isName("yield")) {
+            p++;
+            PyNode y = yieldExpr();
+            expectOp(")");
+            return y;
         }
         if (k.isOp("(")) {
             p++;
@@ -990,6 +1081,7 @@ final class PyParser {
             n.list2 = new PyNode[0];
             return n;
         }
+        if (isOp("**")) return dictWithUnpack(k);           // [3.1.1] {**a, 'k': v}
         PyNode first = test();
         if (isOp(":")) {                                  // dict
             p++;
@@ -1006,6 +1098,14 @@ final class PyParser {
             while (isOp(",")) {
                 p++;
                 if (isOp("}")) break;
+                if (isOp("**")) {
+                    PyNode s = node(PyNode.DSTAR);
+                    p++;
+                    s.a = bitOr();
+                    ks.addElement(null);
+                    vs.addElement(s);
+                    continue;
+                }
                 ks.addElement(test());
                 expectOp(":");
                 vs.addElement(test());
@@ -1031,6 +1131,33 @@ final class PyParser {
         expectOp("}");
         PyNode n = node(PyNode.SET, k.line);
         n.list = toArray(items);
+        return n;
+    }
+
+    /** [3.1.1] dict display that contains **mapping entries (key node null, value DSTAR). */
+    private PyNode dictWithUnpack(PyTok k) {
+        Vector ks = new Vector();
+        Vector vs = new Vector();
+        while (!isOp("}")) {
+            if (isOp("**")) {
+                PyNode s = node(PyNode.DSTAR);
+                p++;
+                s.a = bitOr();
+                ks.addElement(null);
+                vs.addElement(s);
+            } else {
+                ks.addElement(test());
+                expectOp(":");
+                vs.addElement(test());
+            }
+            if (isOp(",")) p++;
+            else break;
+        }
+        expectOp("}");
+        PyNode n = node(PyNode.DICT, k.line);
+        n.list = new PyNode[ks.size()];
+        ks.copyInto(n.list);
+        n.list2 = toArray(vs);
         return n;
     }
 
@@ -1113,11 +1240,20 @@ final class PyParser {
                 if (close < 0 || close >= n) throw new PySyntaxError("f-string: expecting '}'", line);
                 int exprEnd = convAt >= 0 ? convAt : (specStart >= 0 ? specStart : close);
                 String exprText = raw.substring(i + 1, exprEnd).trim();
+                boolean debug = false;                       // [3.1.1] f"{x=}"
+                if (exprText.endsWith("=") && !exprText.endsWith("==") && !exprText.endsWith("!=")
+                        && !exprText.endsWith("<=") && !exprText.endsWith(">=")) {
+                    debug = true;
+                    parts.addElement(constant(raw.substring(i + 1, exprEnd), line));
+                    exprText = exprText.substring(0, exprText.length() - 1).trim();
+                }
                 if (exprText.length() == 0) throw new PySyntaxError("f-string: empty expression", line);
                 PyNode fmt = node(PyNode.FMT, line);
                 fmt.a = parseExpr(exprText, line);
                 if (convAt >= 0) {
                     fmt.name = raw.substring(convAt + 1, specStart >= 0 ? specStart : close).trim();
+                } else if (debug && specStart < 0) {
+                    fmt.name = "r";
                 }
                 if (specStart >= 0) {
                     PyNode spec = node(PyNode.FSTR, line);

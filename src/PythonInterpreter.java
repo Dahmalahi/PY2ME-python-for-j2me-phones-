@@ -55,6 +55,16 @@ public class PythonInterpreter {
         int fontHeight();
         int imageWidth(int id);
         int imageHeight(int id);
+        // [3.1.1] 3D triangles, off-screen images (PyS60 graphics.Image), drawing target
+        void fillTriangle(int x1, int y1, int x2, int y2, int x3, int y3);
+        int newImage(int w, int h);          // mutable image, filled black; -1 when out of memory
+        int copyImage(int id);               // mutable copy of an image
+        void freeImage(int id);
+        void setTarget(int id);              // -1 = the screen
+        int iconImage(int icon, int size, int color);   // image id of a built-in icon, tinted with color; -1 on error
+        javax.microedition.lcdui.Graphics graphics();    // [3.1.2] current drawing target (for M3G)
+        int[] imageRGB(int id);                          // [3.1.2] pixels (0xAARRGGBB) of an image, or null
+        void drawRGB(int[] argb, int x, int y, int w, int h);   // [3.1.2] draw a pixel buffer with alpha
     }
 
     /**
@@ -121,14 +131,28 @@ public class PythonInterpreter {
 
     static Boolean mkBool(boolean b) { return b ? Boolean.TRUE : Boolean.FALSE; }
 
+    // ---- [3.1.2] big integers: Long while it fits in 64 bits, BigInt beyond ----
+
+    /** Back to Long when the value fits. */
+    static Object norm(BigInt b) { return b.fitsLong() ? (Object) mkInt(b.toLong()) : (Object) b; }
+
+    static BigInt big(Object o) {
+        if (o instanceof BigInt) return (BigInt) o;
+        return BigInt.fromLong(asLong(o));
+    }
+
+    static boolean isIntLike(Object o) { return o instanceof Long || o instanceof Boolean || o instanceof BigInt; }
+
     static long asLong(Object o) {
         if (o instanceof Long) return ((Long) o).longValue();
         if (o instanceof Boolean) return ((Boolean) o).booleanValue() ? 1 : 0;
+        if (o instanceof BigInt) throw new RuntimeException("OverflowError: Python int too large to use here (64-bit limit)");
         throw new RuntimeException("TypeError: expected an integer, got '" + typeName(o) + "'");
     }
 
     static String typeName(Object o) {
-        if (o instanceof Long) return "int";
+        if (o instanceof PyGen) return "generator";
+        if (o instanceof Long || o instanceof BigInt) return "int";
         if (o instanceof Double) return "float";
         if (o instanceof Boolean) return "bool";
         if (o instanceof String) return "str";
@@ -163,12 +187,16 @@ public class PythonInterpreter {
     private boolean lastWasPackage = false;     // set by findUserSource
     final Hashtable builtins = new Hashtable();
     final Hashtable modules = new Hashtable();
+    private Hashtable bundle;        // [3.1.1] modules of a .p2c package: "pkg/mod.py" -> source
+
+    /** [3.1.1] Modules of a loaded .p2c package; they win over files on storage. */
+    public void setBundle(Hashtable b) { bundle = b; }
     final PyBuiltins lib;
 
-    private volatile boolean running = false;
+    volatile boolean running = false;
     private PyScope globals;
     private int curLine = 0;
-    private int depth = 0;
+    int depth = 0;
     private Object retVal = null;
     private final StringBuffer printBuf = new StringBuffer();
     private final Vector excStack = new Vector();
@@ -224,6 +252,7 @@ public class PythonInterpreter {
         } finally {
             flushPrint();
             running = false;
+            abortGenerators();
         }
     }
 
@@ -370,7 +399,7 @@ public class PythonInterpreter {
     // Statements
     // ======================================================================
 
-    private int execBlock(PyNode[] body, PyScope sc) {
+    int execBlock(PyNode[] body, PyScope sc) {
         for (int i = 0; i < body.length; i++) {
             int f = exec(body[i], sc);
             if (f != F_NORMAL) return f;
@@ -485,6 +514,7 @@ public class PythonInterpreter {
         f.name = n.name;
         f.params = p;
         f.body = n.list;
+        f.isGen = (n.op == 1);                       // [3.1.1]
         f.closure = sc.isClass ? sc.parent : sc;
         f.defaults = new Object[p.names.length];
         for (int i = 0; i < p.names.length; i++) {
@@ -663,8 +693,14 @@ public class PythonInterpreter {
                     m = pm;
                 }
             } else {
-                String src = PyLibs.source(name);
-                if (src != null) {
+                if (PyCompat.source(name) != null) {                 // [3.1.2] your own queue.py / types.py ... beats the built-in subset
+                    String mine = findUserSource(name);
+                    if (mine != null) m = loadSourceModule(name, mine, true, lastWasPackage);
+                }
+                String src = m == null ? PyLibs.source(name) : null;
+                if (m != null) {
+                    // user file chosen above
+                } else if (src != null) {
                     m = loadSourceModule(name, src, false, false);
                 } else {
                     m = lib.makeModule(name);
@@ -705,8 +741,17 @@ public class PythonInterpreter {
 
     /** Source of NAME.py or NAME/__init__.py (dots = folders) from the file system, or null. */
     private String findUserSource(String name) {
-        if (files == null) return null;
         String rel = name.replace('.', '/');
+        if (bundle != null) {                                      // [3.1.1] packaged modules first
+            lastWasPackage = false;
+            Object s = bundle.get(rel + ".py");
+            if (s == null) {
+                s = bundle.get(rel + "/__init__.py");
+                lastWasPackage = (s != null);
+            }
+            if (s != null) return (String) s;
+        }
+        if (files == null) return null;
         Vector dirs = moduleDirs();
         for (int i = 0; i < dirs.size(); i++) {
             String d = ((String) dirs.elementAt(i)).trim();
@@ -946,10 +991,32 @@ public class PythonInterpreter {
             case PyNode.DICT: {
                 PyDict d = new PyDict();
                 for (int i = 0; i < n.list.length; i++) {
+                    if (n.list[i] == null) {                       // [3.1.1] **mapping
+                        Object m = eval(n.list2[i].a, sc);
+                        Vector ks = toVec(m);
+                        for (int j = 0; j < ks.size(); j++) d.put(ks.elementAt(j), getIndex(m, ks.elementAt(j)));
+                        continue;
+                    }
                     Object k = eval(n.list[i], sc);
                     d.put(k, eval(n.list2[i], sc));
                 }
                 return d;
+            }
+            case PyNode.NAMED: {                                     // [3.1.1] x := value
+                Object v = eval(n.a, sc);
+                setVar(n.name, v, sc);
+                return v;
+            }
+            case PyNode.YIELD: {                                     // [3.1.2] lazy generator
+                PyGen g = curGen;
+                if (g == null) throw err("SyntaxError", "'yield' outside function");
+                if (n.op == 1) {                                     // yield from: delegate lazily
+                    PyIt it = iter(eval(n.a, sc));
+                    Object x;
+                    while ((x = it.next()) != null) g.yieldValue(x);
+                    return NONE;
+                }
+                return g.yieldValue(n.a == null ? NONE : eval(n.a, sc));
             }
             case PyNode.COMP:
                 return evalComp(n, sc);
@@ -975,6 +1042,19 @@ public class PythonInterpreter {
             default:
                 throw err("RuntimeError", "cannot evaluate node " + n.kind);
         }
+    }
+
+    /** [3.1.2] The generator whose body is running right now (see PyGen), and the unfinished ones. */
+    PyGen curGen;
+    final Vector liveGens = new Vector();
+
+    /** Ends every unfinished generator thread (script finished or stopped). */
+    private void abortGenerators() {
+        Vector v = new Vector();
+        for (int i = 0; i < liveGens.size(); i++) v.addElement(liveGens.elementAt(i));
+        for (int i = 0; i < v.size(); i++) ((PyGen) v.elementAt(i)).abort();
+        liveGens.removeAllElements();
+        curGen = null;
     }
 
     private Vector evalItems(PyNode[] list, PyScope sc) {
@@ -1182,8 +1262,9 @@ public class PythonInterpreter {
             k = 1;
         }
         Vector extra = null;
+        int npos = (p.nPos >= 0 && p.nPos < np) ? p.nPos : np;     // [3.1.1] keyword-only params
         for (int i = 0; i < args.length; i++) {
-            if (k < np) {
+            if (k < npos) {
                 vals[k++] = args[i];
             } else if (p.varArg != null) {
                 if (extra == null) extra = new Vector();
@@ -1234,6 +1315,8 @@ public class PythonInterpreter {
             Object result;
             if (f.exprBody != null) {
                 result = eval(f.exprBody, s);
+            } else if (f.isGen) {                                    // [3.1.2] lazy: body runs on first next()
+                result = new PyGen(this, f, s);
             } else {
                 int fl = execBlock(f.body, s);
                 result = (fl == F_RETURN) ? retVal : NONE;
@@ -1539,6 +1622,7 @@ public class PythonInterpreter {
     boolean truthy(Object o) {
         if (o instanceof Boolean) return ((Boolean) o).booleanValue();
         if (o == NONE) return false;
+        if (o instanceof BigInt) return true;
         if (o instanceof Long) return ((Long) o).longValue() != 0;
         if (o instanceof Double) return ((Double) o).doubleValue() != 0.0;
         if (o instanceof String) return ((String) o).length() > 0;
@@ -1591,12 +1675,86 @@ public class PythonInterpreter {
         long result = 1;
         long base = x;
         long e = y;
+        boolean ok = true;
         while (e > 0) {
-            if ((e & 1) != 0) result = mulExact(result, base);
+            if ((e & 1) != 0) {
+                long r = result * base;
+                if (result != 0 && (r / result != base || (result == -1 && base == Long.MIN_VALUE))) { ok = false; break; }
+                result = r;
+            }
             e >>= 1;
-            if (e > 0) base = mulExact(base, base);
+            if (e > 0) {
+                long r = base * base;
+                if (base != 0 && r / base != base) { ok = false; break; }
+                base = r;
+            }
         }
-        return mkInt(result);
+        if (ok) return mkInt(result);
+        return bigPow(BigInt.fromLong(x), y);
+    }
+
+    /** x ** y for big x; refuses results with more than ~100000 digits. */
+    private Object bigPow(BigInt x, long y) {
+        if (x.powDigits(y) > 100000) throw err("OverflowError", "result too large (limit about 100000 digits)");
+        return norm(x.pow(y));
+    }
+
+    private Object bigShift(BigInt x, long n, boolean left) {
+        if (n < 0) throw err("ValueError", "negative shift count");
+        if (left && n > 400000) throw err("OverflowError", "shift too large");
+        if (!left && n > 400000) return mkInt(x.sign < 0 ? -1 : 0);
+        return norm(left ? x.shiftLeft(n) : x.shiftRight(n));
+    }
+
+    /** Arithmetic when at least one operand is a BigInt and the other an int. */
+    private Object bigBinop(int op, Object a, Object b) {
+        BigInt x = big(a);
+        BigInt y = big(b);
+        switch (op) {
+            case PyNode.ADD: return norm(x.add(y));
+            case PyNode.SUB: return norm(x.sub(y));
+            case PyNode.MUL: return norm(x.mul(y));
+            case PyNode.DIV: {
+                if (y.isZero()) throw err("ZeroDivisionError", "division by zero");
+                double r = x.toDouble() / y.toDouble();
+                if (Double.isInfinite(r) || r != r) {                        // both huge: divide exactly, then convert
+                    BigInt[] qr = x.divmod(y);
+                    r = qr[0].toDouble();
+                    if (Double.isInfinite(r)) throw err("OverflowError", "integer division result too large for a float");
+                }
+                return new Double(r);
+            }
+            case PyNode.FDIV:
+                if (y.isZero()) throw err("ZeroDivisionError", "integer division or modulo by zero");
+                return norm(x.divmod(y)[0]);
+            case PyNode.MOD:
+                if (y.isZero()) throw err("ZeroDivisionError", "integer division or modulo by zero");
+                return norm(x.divmod(y)[1]);
+            case PyNode.POW: {
+                if (y.sign < 0) {
+                    if (x.isZero()) throw err("ZeroDivisionError", "0.0 cannot be raised to a negative power");
+                    return new Double(PyMath.pow(x.toDouble(), y.toDouble()));
+                }
+                if (x.isZero()) return mkInt(0);
+                if (x.mag.length == 1 && x.mag[0] == 1) {                       // 1 ** n, (-1) ** n
+                    if (x.sign > 0) return mkInt(1);
+                    return mkInt(y.divmod(BigInt.fromLong(2))[1].isZero() ? 1 : -1);
+                }
+                if (!y.fitsLong()) throw err("OverflowError", "exponent too large");
+                return bigPow(x, y.toLong());
+            }
+            case PyNode.LSH:
+                if (!y.fitsLong()) throw err("OverflowError", "shift count too large");
+                return bigShift(x, y.toLong(), true);
+            case PyNode.RSH:
+                if (!y.fitsLong()) return mkInt(x.sign < 0 ? -1 : 0);
+                return bigShift(x, y.toLong(), false);
+            case PyNode.BAND: return norm(x.bitop(y, 0));
+            case PyNode.BOR:  return norm(x.bitop(y, 1));
+            case PyNode.BXOR: return norm(x.bitop(y, 2));
+            default:
+                throw err("TypeError", "unsupported operand type(s) for " + OP_SYM[op] + ": 'int' and 'int'");
+        }
     }
 
     Object binop(int op, Object a, Object b) {
@@ -1606,16 +1764,19 @@ public class PythonInterpreter {
             switch (op) {
                 case PyNode.ADD: {
                     long r = x + y;
-                    if (((x ^ r) & (y ^ r)) < 0) throw overflow();
+                    if (((x ^ r) & (y ^ r)) < 0) return norm(BigInt.fromLong(x).add(BigInt.fromLong(y)));
                     return mkInt(r);
                 }
                 case PyNode.SUB: {
                     long r = x - y;
-                    if (((x ^ y) & (x ^ r)) < 0) throw overflow();
+                    if (((x ^ y) & (x ^ r)) < 0) return norm(BigInt.fromLong(x).sub(BigInt.fromLong(y)));
                     return mkInt(r);
                 }
-                case PyNode.MUL:
-                    return mkInt(mulExact(x, y));
+                case PyNode.MUL: {
+                    long r = x * y;
+                    if (x != 0 && (r / x != y || (x == -1 && y == Long.MIN_VALUE))) return norm(BigInt.fromLong(x).mul(BigInt.fromLong(y)));
+                    return mkInt(r);
+                }
                 case PyNode.DIV:
                     if (y == 0) throw err("ZeroDivisionError", "division by zero");
                     return new Double((double) x / (double) y);
@@ -1629,7 +1790,7 @@ public class PythonInterpreter {
                     return intPow(x, y);
                 case PyNode.LSH: {
                     if (y < 0) throw err("ValueError", "negative shift count");
-                    if (y >= 63 || ((x << y) >> y) != x) throw overflow();
+                    if (y >= 63 || ((x << y) >> y) != x) return bigShift(BigInt.fromLong(x), y, true);
                     return mkInt(x << y);
                 }
                 case PyNode.RSH:
@@ -1649,6 +1810,7 @@ public class PythonInterpreter {
         if (PyOps.isNum(a) && PyOps.isNum(b)) {
             boolean fa = a instanceof Double;
             boolean fb = b instanceof Double;
+            if (!fa && !fb && (a instanceof BigInt || b instanceof BigInt)) return bigBinop(op, a, b);
             if (!fa && !fb) return binop(op, mkInt(asLong(a)), mkInt(asLong(b)));
             double x = PyOps.num(a);
             double y = PyOps.num(b);
@@ -1765,9 +1927,15 @@ public class PythonInterpreter {
     }
 
     private Object unary(int op, Object a) {
+        if (a instanceof BigInt) {
+            BigInt x = (BigInt) a;
+            if (op == PyNode.NEG) return norm(x.neg());
+            if (op == PyNode.POS) return a;
+            return norm(x.neg().sub(BigInt.fromLong(1)));                      // ~x = -x - 1
+        }
         if (a instanceof Long) {
             long x = ((Long) a).longValue();
-            if (op == PyNode.NEG) return mkInt(-x);
+            if (op == PyNode.NEG) return x == Long.MIN_VALUE ? norm(BigInt.fromLong(x).neg()) : (Object) mkInt(-x);
             if (op == PyNode.POS) return a;
             return mkInt(~x);
         }
@@ -1836,6 +2004,7 @@ public class PythonInterpreter {
     /** a < b with Python 3 typing rules. */
     boolean less(Object a, Object b) {
         if (a instanceof Long && b instanceof Long) return ((Long) a).longValue() < ((Long) b).longValue();
+        if ((a instanceof BigInt || b instanceof BigInt) && isIntLike(a) && isIntLike(b)) return big(a).cmp(big(b)) < 0;
         if (PyOps.isNum(a) && PyOps.isNum(b)) return PyOps.num(a) < PyOps.num(b);
         if (a instanceof String && b instanceof String) return ((String) a).compareTo((String) b) < 0;
         if ((a instanceof PyList && b instanceof PyList) || (a instanceof PyTuple && b instanceof PyTuple)) {
@@ -1912,7 +2081,7 @@ public class PythonInterpreter {
 
     String str(Object o) {
         if (o instanceof String) return (String) o;
-        if (o instanceof Long) return o.toString();
+        if (o instanceof Long || o instanceof BigInt) return o.toString();
         if (o instanceof Boolean) return ((Boolean) o).booleanValue() ? "True" : "False";
         if (o instanceof Double) return PyFmt.fmtFloat(((Double) o).doubleValue());
         if (o instanceof PyObject) {
@@ -1941,7 +2110,7 @@ public class PythonInterpreter {
     String repr(Object o) {
         if (o instanceof String) return PyFmt.quote((String) o);
         if (o == NONE) return "None";
-        if (o instanceof Long || o instanceof Double || o instanceof Boolean) return str(o);
+        if (o instanceof Long || o instanceof Double || o instanceof Boolean || o instanceof BigInt) return str(o);
         if (o instanceof PyList) {
             Vector v = ((PyList) o).v;
             StringBuffer sb = new StringBuffer("[");

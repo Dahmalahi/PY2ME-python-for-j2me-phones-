@@ -240,7 +240,7 @@ final class PyFmt {
         if (i < n) type = spec.charAt(i++);
         if (i < n) throw in.err("ValueError", "Invalid format specifier '" + spec + "'");
 
-        boolean isInt = (v instanceof Long) || (v instanceof Boolean);
+        boolean isInt = (v instanceof Long) || (v instanceof Boolean) || (v instanceof BigInt);
         boolean isNum = isInt || (v instanceof Double);
 
         if (!isNum || type == 's') {
@@ -264,11 +264,10 @@ final class PyFmt {
             return pad("", String.valueOf((char) PythonInterpreter.asLong(v)), fillc, align == 0 ? '<' : align, width);
         }
         if (isInt && (type == 0 || type == 'd' || type == 'n' || type == 'x' || type == 'X' || type == 'o' || type == 'b')) {
-            long x = PythonInterpreter.asLong(v);
-            neg = x < 0;
-            long ax = neg ? -x : x;
+            BigInt bx = PythonInterpreter.big(v);
+            neg = bx.sign < 0;
             int radix = (type == 'x' || type == 'X') ? 16 : (type == 'o') ? 8 : (type == 'b') ? 2 : 10;
-            body = Long.toString(ax, radix);
+            body = bx.abs().toString(radix);
             if (type == 'X') body = body.toUpperCase();
             if (alt && radix != 10) prefix = (radix == 16) ? (type == 'X' ? "0X" : "0x") : (radix == 8 ? "0o" : "0b");
             if (sep != 0 && radix == 10) body = group(body, sep);
@@ -408,10 +407,10 @@ final class PyFmt {
                 sb.append(format(in, ch, (left ? "<" : ">") + (width >= 0 ? String.valueOf(width) : "") + "s"));
             } else if (t == 'd' || t == 'i' || t == 'u') {
                 if (!PyOps.isNum(val)) throw in.err("TypeError", "%" + t + " format: a number is required, not " + PythonInterpreter.typeName(val));
-                Object iv = (val instanceof Double) ? (Object) PythonInterpreter.mkInt((long) ((Double) val).doubleValue()) : val;
+                Object iv = (val instanceof Double) ? PythonInterpreter.norm(BigInt.fromDouble(((Double) val).doubleValue() < 0 ? Math.ceil(((Double) val).doubleValue()) : Math.floor(((Double) val).doubleValue()))) : val;
                 sb.append(format(in, iv, spec.toString() + "d"));
             } else if (t == 'x' || t == 'X' || t == 'o') {
-                if (!(val instanceof Long) && !(val instanceof Boolean)) {
+                if (!(val instanceof Long) && !(val instanceof Boolean) && !(val instanceof BigInt)) {
                     throw in.err("TypeError", "%" + t + " format: an integer is required, not " + PythonInterpreter.typeName(val));
                 }
                 sb.append(format(in, val, spec.toString() + t));
